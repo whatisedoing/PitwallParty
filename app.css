@@ -286,3 +286,12 @@ dialog:focus,dialog:focus-visible,dialog#dlg:focus,dialog#dlg:focus-visible,.dca
 .sharebtn{width:100%;min-height:50px;font-size:16px}
 .top a.iconbtn{display:inline-flex;align-items:center;justify-content:center;color:var(--text);text-decoration:none}
 .face.on,.dphoto.on{background:var(--row2)}
+
+/* v0.15 */
+.leaderbar{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 8px);z-index:10001;width:min(96vw,540px);display:flex;align-items:center;gap:8px;padding:10px 13px;border-radius:12px;background:#121417;border:1px solid #2E3238;box-shadow:0 10px 30px rgba(0,0,0,.55);font-family:'Barlow Condensed','Arial Narrow',sans-serif;font-weight:700;font-size:clamp(14px,4vw,22px);letter-spacing:.02em;text-transform:uppercase;line-height:1.1;transform:translate(-50%,-140%);opacity:0;transition:transform .45s cubic-bezier(.2,.9,.25,1),opacity .3s ease;cursor:pointer}
+.leaderbar.in{transform:translate(-50%,0);opacity:1}
+.leaderbar .lb-p{flex:none;background:var(--amber);color:#1A1C20;border-radius:6px;padding:2px 7px;font-size:.78em;letter-spacing:.06em}
+.leaderbar .lb-lbl{color:#fff;white-space:nowrap}
+.leaderbar .lb-name{color:var(--amber);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.leaderbar{transition:opacity .3s ease;transform:translate(-50%,0)}}
+textarea.inp{resize:vertical;min-height:84px;font-family:inherit}

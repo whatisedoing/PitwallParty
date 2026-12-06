@@ -1,8 +1,8 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.14.0';
-const COPYRIGHT = '© 2026 Ethan. All rights reserved.';   // edit the name here if you like
+const VERSION = '0.15.0';
+const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -53,8 +53,36 @@ function countdown(iso) {
 }
 
 /* ---------- permissions ---------- */
+const hrsLabel = h => h === 1 ? '1 hour' : h % 24 === 0 ? h / 24 + (h === 24 ? ' day' : ' days') : h + ' hours';
 const can = p => !!S.me && (S.me.is_admin || (S.me.permissions || []).includes(p));
 const anyAdmin = () => !!S.me && (S.me.is_admin || (S.me.permissions || []).length > 0);
+
+/* ---------- "new league leader" banner ---------- */
+function showLeaderBanner(name, now) {
+  const go = () => {
+    document.getElementById('leaderbar')?.remove();
+    const el = document.createElement('div'); el.id = 'leaderbar'; el.className = 'leaderbar'; el.setAttribute('role', 'status');
+    el.innerHTML = `<span class="lb-p">P1</span><span class="lb-lbl">New league leader</span><span class="lb-name">${esc(name)}</span>`;
+    el.addEventListener('click', () => el.classList.remove('in'));
+    document.body.appendChild(el);
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
+    setTimeout(() => el.classList.remove('in'), 5000); setTimeout(() => el.remove(), 5700);
+  };
+  if (now) return go();
+  let tries = 0; const wait = () => { const sp = document.getElementById('splash'); const busy = sp && getComputedStyle(sp).display !== 'none' && !sp.classList.contains('out');
+    if (busy && tries++ < 40) setTimeout(wait, 250); else go(); }; wait();
+}
+async function checkLeader() {
+  if (S.leaderChecked || !S.season || !S.me || !S.me.approved) return; S.leaderChecked = true;
+  try {
+    const { data } = await S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,season_rank').eq('season_id', S.season.id).eq('season_rank', 1);
+    if (!data || !data.length || !data.some(r => Number(r.earned) > 0)) return;
+    S.leaderGuess = data.map(r => r.display_name).join(' & ');
+    const key = data.map(r => r.owner_id).sort().join(','), k = 'f1_leader_' + S.season.id; let prev = null;
+    try { prev = localStorage.getItem(k); localStorage.setItem(k, key); } catch (e) {}
+    if (prev && prev !== key) showLeaderBanner(S.leaderGuess);
+  } catch (e) { /* the banner is a nicety; never get in the way */ }
+}
 
 /* ---------- opening screen (shows when you come back after a while) ---------- */
 const AWAY_MS = 20 * 60 * 1000;
@@ -67,7 +95,7 @@ function initSplash() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { stampActive(); return; }
     let last = 0; try { last = Number(localStorage.getItem('lastActive')) || 0; } catch (e) {}
-    if (last && Date.now() - last > AWAY_MS) playSplash();
+    if (last && Date.now() - last > AWAY_MS) { playSplash(); S.leaderChecked = false; setTimeout(checkLeader, 800); }
     stampActive();
   });
 }
@@ -122,10 +150,11 @@ async function boot() {
     if (ev === 'PASSWORD_RECOVERY') S.recovery = true;
     const changed = (sess?.user?.id || null) !== (S.session?.user?.id || null);
     S.session = sess;
-    if (changed || ev === 'PASSWORD_RECOVERY') { S.me = null; S.season = null; S.seasonsLoaded = false; setTimeout(render, 0); }
+    if (changed || ev === 'PASSWORD_RECOVERY') { S.leaderChecked = false; S.me = null; S.season = null; S.seasonsLoaded = false; setTimeout(render, 0); }
   });
   window.addEventListener('hashchange', () => { parseHash(); render(); });
   parseHash(); await render();
+  checkLeader();
   setInterval(tick, 30000);
   initSplash();
   if (window.splashReady) window.splashReady();
@@ -150,6 +179,7 @@ async function loadMe() {
   if (error) throw error;
   S.me = data;
   await loadHs();
+  try { const r = await S.sb.rpc('get_reminder_defaults'); S.leagueRemind = r.error ? [] : (r.data || []); } catch (e) { S.leagueRemind = []; }
 }
 async function loadHs() {
   const { data } = await S.sb.from('app_meta').select('value').eq('key', 'headshot_pattern').maybeSingle();
@@ -245,6 +275,17 @@ function pendingView(app) {
 }
 
 /* ---------- home: next race + standings ---------- */
+function remindCard(m) {
+  const lg = (S.leagueRemind || []).slice().sort((a, b) => b - a), own = Array.isArray(m.remind_hours), mine = new Set(m.remind_hours || []);
+  return `<div class="card plain"><div class="h2">When to remind me</div>
+    <div class="small muted">Reminders only go out if you haven't made all your picks yet, and they follow the email and push settings above.</div>
+    <form data-form="remind" style="display:flex;flex-direction:column;gap:10px">
+      <label class="check"><input type="radio" name="mode" value="league" ${own ? '' : 'checked'}> Use the league's schedule${lg.length ? ' (' + lg.map(hrsLabel).join(', ') + ' before)' : ''}</label>
+      <label class="check"><input type="radio" name="mode" value="own" ${own ? 'checked' : ''}> Choose my own times</label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;${own ? '' : 'opacity:.5'}" id="ownhrs">${[72, 48, 24, 12, 6, 3, 2, 1].map(h => `<label class="check"><input type="checkbox" name="h${h}" ${mine.has(h) ? 'checked' : ''}> ${hrsLabel(h)}</label>`).join('')}</div>
+      <div class="small muted">With "my own times", tick none to get no reminders at all.</div>
+      <button class="btn" type="submit">Save reminder times</button></form></div>`;
+}
 async function homeView() {
   const s = S.season;
   if (!s) return `<div class="card plain"><div class="h2">No season yet</div><div class="muted">${can('settings') ? 'Open Admin, then Season, to create the first season.' : 'The admin has not set up a season yet.'}</div>${can('settings') ? '<a class="btn" href="#/admin/season">Set up a season</a>' : ''}</div>`;
@@ -440,6 +481,7 @@ function profileView() {
     <div class="card plain"><div class="h2">Reminders &amp; alerts</div>
       <div class="small muted">You get a nudge before picks lock if you haven't made all of them yet. If you tick "Tell me when race results are posted", you also get a short message with your points and standing once the results are in. Email is the first checkbox above. Push pops up on your phone and is set up per device.</div>
       <div id="pushbox" class="small muted">Checking this device…</div></div>
+    ${remindCard(m)}
     <div class="card plain"><div class="muted small">Signed in as ${esc(S.session.user.email)}</div>
       <button class="btn ghost" data-act="signout">Sign out</button></div>`;
 }
@@ -521,16 +563,30 @@ async function backupAdmin() {
 
 async function alertsAdmin() {
   if (!can('settings')) return `<div class="card plain"><div class="muted">You need the settings permission to manage reminders.</div></div>`;
-  const [a, q] = await Promise.all([S.sb.rpc('get_notify_admin'), S.sb.from('notification_queue').select('id,channel,kind,status,error,title,created_at,profiles(display_name)').order('id', { ascending: false }).limit(25)]);
+  const [a, q, an] = await Promise.all([S.sb.rpc('get_notify_admin'), S.sb.from('notification_queue').select('id,channel,kind,status,error,title,created_at,profiles(display_name)').order('id', { ascending: false }).limit(25), S.sb.from('announcements').select('id,title,body,created_at,push_count,email_count,nobody_count').order('id', { ascending: false }).limit(5)]);
   if (a.error) return `<div class="card plain"><div class="h2">Reminders</div><div class="msg err">${esc(a.error.message)}</div><div class="small muted">If this says a function does not exist, the v0.8 database step has not been run yet.</div></div>`;
   const c = a.data, hrs = new Set(c.remind_hours || []), url = c.app_url || (location.origin + location.pathname.replace(/index\.html$/, ''));
   const stPill = st => st === 'sent' ? '<span class="pill green">SENT</span>' : st === 'failed' ? '<span class="pill" style="color:var(--danger)">FAILED</span>' : st === 'skipped' ? '<span class="pill grey">SKIPPED</span>' : '<span class="pill grey">WAITING</span>';
-  const lbl = h => h === 1 ? '1 hour' : h % 24 === 0 ? h / 24 + (h === 24 ? ' day' : ' days') : h + ' hours';
+  const lbl = hrsLabel;
   const log = (q.data || []).map(r => `<div class="small" style="display:flex;gap:8px;justify-content:space-between;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
       <div style="min-width:0"><b>${esc(r.profiles?.display_name || '?')}</b> · ${esc(r.channel)}${r.kind === 'test' ? ' · test' : ''}<div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.error || r.title)}</div></div>
       <div style="text-align:right;white-space:nowrap">${stPill(r.status)}<div class="mono muted" style="font-size:11px">${esc(fmt(r.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</div></div></div>`).join('');
-  return `<div class="card plain"><div class="h2">Pick reminders</div>
-    <div class="muted small">Every 5 minutes the app checks each open race. Owners who haven't made all their picks get a reminder at each time below. If a time has already passed when the sheet opens, they get just the closest one.</div>
+  const anLog = (an.data || []).map(x => `<div class="small" style="padding:6px 0;border-top:1px solid var(--line)"><b>${esc(x.title)}</b> <span class="muted">· ${esc(fmt(x.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>
+      <div class="muted">${esc(x.body)}</div><div class="muted mono" style="font-size:11px">${x.push_count} push · ${x.email_count} email${x.nobody_count ? ' · ' + x.nobody_count + ' owner(s) had both off' : ''}</div></div>`).join('');
+  const lead = S.leaderGuess || 'Sample Owner';
+  const annCard = `<div class="card plain"><div class="h2">Announcement to all owners</div>
+    <div class="muted small">Sends a message to every owner by whatever they have switched on: push to their phones, email to their address. Owners with both turned off won't receive it.${an.error ? ' <b style="color:var(--amber)">Run the v0.15 database step first.</b>' : ''}</div>
+    <form data-form="announce" style="display:flex;flex-direction:column;gap:10px">
+      <div class="field"><label for="an-t">Title</label><input class="inp" id="an-t" name="title" maxlength="80" placeholder="e.g. Abu Dhabi results are in" required></div>
+      <div class="field"><label for="an-b">Message</label><textarea class="inp" id="an-b" name="body" rows="4" maxlength="500" placeholder="Keep it short. Up to 500 characters." required></textarea></div>
+      <button class="btn" type="submit">Send to all owners</button></form>
+    ${anLog ? `<div class="small muted" style="margin-top:4px">Recent announcements</div>${anLog}` : ''}</div>
+    <div class="card plain"><div class="h2">"New league leader" banner</div>
+      <div class="muted small">Owners see this for 5 seconds when they open the app and someone new has taken the lead. Try it here, on your screen only.</div>
+      <div class="field"><label for="lb-n">Name to show</label><input class="inp" id="lb-n" value="${esc(lead)}" maxlength="40"></div>
+      <div class="rowbtns"><button class="btn small ghost" data-act="testLeader">Preview the banner</button></div></div>`;
+  return `${annCard}<div class="card plain"><div class="h2">Pick reminders</div>
+    <div class="muted small">Every 5 minutes the app checks each open race. Owners who haven't made all their picks get a reminder at each time below. If a time has already passed when the sheet opens, they get just the closest one. Owners can choose their own times in Profile &amp; settings; these are the default for anyone who hasn't.</div>
     <form data-form="alerts" style="display:flex;flex-direction:column;gap:12px">
       <div class="field"><span class="lbl">Remind them this long before the deadline</span>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">${[72, 48, 24, 12, 6, 3, 2, 1].map(h => `<label class="check"><input type="checkbox" name="h${h}" ${hrs.has(h) ? 'checked' : ''}> ${lbl(h)}</label>`).join('')}</div></div>
@@ -691,6 +747,7 @@ const tface = (d, size = 30) => {
   return `<span class="face${d.id ? ' tap' : ''}" ${d.id ? `data-act="driverCard" data-id="${d.id}" role="button" tabindex="0" aria-label="${esc(dn(d))}: driver profile"` : ''} style="width:${size}px;height:${size}px;--tc:${c}"><img class="face-img" src="${esc(u)}" alt="" decoding="async" referrerpolicy="no-referrer"></span>`;
 };
 // A photo fades in over the silhouette when it arrives. If it can't be found, the silhouette simply stays.
+document.addEventListener('change', e => { if (e.target && e.target.name === 'mode') { const g = document.getElementById('ownhrs'); if (g) g.style.opacity = e.target.value === 'own' ? '' : '.5'; } });
 document.addEventListener('load', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.classList.contains('face-img') && t.parentElement) t.parentElement.classList.add('on'); }, true);
 document.addEventListener('error', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.classList.contains('face-img') && t.parentElement) t.parentElement.classList.add('bad'); }, true);
 // Quietly fetch every driver's photo once after sign-in, a few at a time, so later screens show them instantly.
@@ -749,6 +806,25 @@ function raceNav(list, race, kind, curId) {
     ${race.id !== curId ? `<button class="btn small ghost" style="align-self:center" data-act="raceCurrent" data-kind="${kind}">${kind === 'pick' ? 'Back to current race' : 'Back to latest race'}</button>` : ''}`;
 }
 const raceListFor = kind => kind === 'pick' ? S.races.filter(r => r.status !== 'cancelled') : S.races.filter(r => ['final', 'results_pending'].includes(r.status));
+function pickSlotsHtml() {
+  const need = S.season.picks_per_owner, byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r]));
+  return Array.from({ length: need }, (_, i) => {
+    const r = byRank[S.sel[i]]; if (!r) return `<span class="slot empty">—</span>`;
+    return `<span class="slot"><i class="tb" style="background:${teamColor(r.drivers?.team)}"></i>${esc(r.drivers?.code || '?')}</span>`;
+  }).join('');
+}
+function paintPickSel() {
+  const need = S.season.picks_per_owner;
+  document.querySelectorAll('button[data-act="togglePick"]').forEach(b => {
+    const on = S.sel.includes(+b.dataset.row);
+    b.classList.toggle('sel', on); b.setAttribute('aria-pressed', on);
+    if (b.children[0]) b.children[0].classList.toggle('muted', !on);
+    if (b.children[4]) b.children[4].style.color = on ? 'var(--amber)' : 'var(--text)';
+  });
+  const sl = document.querySelector('.dock .slots'); if (sl) sl.innerHTML = pickSlotsHtml();
+  const sv = document.querySelector('.dock [data-act="savePicks"]');
+  if (sv) { sv.disabled = S.sel.length !== need; sv.textContent = `${S.pc.mine.length ? 'Update picks' : 'Save picks'} · ${S.sel.length} / ${need}`; }
+}
 async function picksView() {
   const s = S.season;
   if (!s) return soon('Your picks');
@@ -786,10 +862,7 @@ async function picksView() {
       <span class="n muted">${fmtPts(r.fia)}${mvHtml(r.move)}</span><span class="n">${fmtPts(r.season)}</span>
       <span class="n" style="font-weight:700;color:${on ? 'var(--amber)' : 'var(--text)'}">${Number(r.multiplier).toFixed(1)}</span>${ended ? `<span class="n" style="color:${r.here > 0 ? 'var(--green)' : 'var(--mute)'}">${fmtPts(r.here)}</span>` : ''}</${tag}>`;
   }).join('');
-  const slots = Array.from({ length: need }, (_, i) => {
-    const r = byRank[S.sel[i]]; if (!r) return `<span class="slot empty">—</span>`;
-    return `<span class="slot"><i class="tb" style="background:${teamColor(r.drivers?.team)}"></i>${esc(r.drivers?.code || '?')}</span>`;
-  }).join('');
+  const slots = pickSlotsHtml();
   let pastDock = '';
   if (ended && S.pc.mine.length) {
     const [rp1, ps1] = await Promise.all([
@@ -801,6 +874,14 @@ async function picksView() {
       <div class="pd-list">${mineRows.map(r => `<div class="pd-row"><i class="tb" style="background:${teamColor(r.drivers?.team)}"></i><b>${esc(r.drivers?.code || '?')}</b><span class="muted">×${Number(r.multiplier).toFixed(1)}</span><span class="pd-pts">${fmtPts(r.here)}</span></div>`).join('')}
         ${bon ? `<div class="pd-row" style="color:var(--green)"><b>Bonus</b><span class="pd-pts">+${fmtPts(bon)}</span></div>` : ''}</div>
       <div class="pd-total"><div class="pd-big">${fmtPts(tot)}</div><div class="small muted">points${rp1.data && Number(rp1.data.payout) > 0 ? ' · ' + money(rp1.data.payout) : ''}</div></div></div></div>`;
+  }
+  if (locked && !ended) {
+    const mineRows = [...S.pc.mine].sort((a, b) => a - b).map(x => byRank[x]).filter(Boolean);
+    pastDock = mineRows.length
+      ? `<div class="card dock pdock"><div class="eyebrow">Your picks · locked in</div><div class="pd-body">
+          <div class="pd-list">${mineRows.map(r => `<div class="pd-row"><i class="tb" style="background:${teamColor(r.drivers?.team)}"></i><b>${esc(r.drivers?.code || '?')}</b><span class="muted" style="font-family:Inter,sans-serif;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(dn(r.drivers))}</span><span class="pd-pts">×${Number(r.multiplier).toFixed(1)}</span></div>`).join('')}</div>
+          <div class="pd-total"><div class="small muted">Race</div><div class="mono" style="font-weight:700;font-size:15px;line-height:1.3">${race.race_start ? esc(fmt(race.race_start, { weekday: 'short', hour: 'numeric', minute: '2-digit' })) : 'soon'}</div><div class="small muted">points arrive<br>after the race</div></div></div></div>`
+      : `<div class="card dock pdock"><div class="eyebrow">Your picks · locked</div><div class="muted small">You didn't have any picks in for this race.</div></div>`;
   }
   const footer = locked ? pastDock : `<div class="card dock"><div class="slots">${slots}</div>
       <button class="btn" data-act="savePicks" ${S.sel.length === need ? '' : 'disabled'}>${S.pc.mine.length ? 'Update picks' : 'Save picks'} · ${S.sel.length} / ${need}</button></div>`;
@@ -942,6 +1023,7 @@ async function sheetsAdmin() {
 
 function apDialog() {
   const o = S.apOwner, c = S.apCache, need = S.season.picks_per_owner;
+  const keep = document.querySelector('#dlg .list')?.scrollTop || 0;
   dialog(`<div style="display:flex;flex-direction:column;gap:10px"><div class="h2">${esc(o.name)} · picks</div>
     <div class="muted small">Tap ${need} rows. Saving replaces this owner's picks for the race.</div>
     <div class="list" style="max-height:52vh;overflow:auto">${c.rows.map((r, i) => { const on = o.sel.includes(r.row_rank);
@@ -949,6 +1031,7 @@ function apDialog() {
         <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>${tface(r.drivers, 26)}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span>
         <span class="n" style="font-weight:700">${Number(r.multiplier).toFixed(1)}</span></button>`; }).join('')}</div>
     <div class="rowbtns"><button class="btn" data-act="apSave" ${o.sel.length === need ? '' : 'disabled'}>Save · ${o.sel.length} / ${need}</button><button class="btn ghost" data-act="closeDlg">Cancel</button></div></div>`);
+  const l = document.querySelector('#dlg .list'); if (l) l.scrollTop = keep;
 }
 /* ---------- admin: owners' picks (hidden until you ask to see them) ---------- */
 async function picksAdmin() {
@@ -1403,7 +1486,7 @@ const act = {
   togglePick(el) {
     const r = +el.dataset.row; const need = S.season.picks_per_owner;
     if (S.sel.includes(r)) S.sel = S.sel.filter(x => x !== r); else if (S.sel.length < need) S.sel = [...S.sel, r]; else { flash(`You can only pick ${need}. Tap one to remove it first.`, 'err'); }
-    const y = window.scrollY; render().then(() => window.scrollTo(0, y));
+    paintPickSel();
   },
   async savePicks() {
     const r = await run(() => S.sb.rpc('submit_picks', { p_race_id: S.pc.raceId, p_rows: [...S.sel].sort((a, b) => a - b) }), 'Picks saved.');
@@ -1542,6 +1625,7 @@ const act = {
   },
   apGo() { S.apUnlocked = true; closeDialog(); render(); },
   apHide() { S.apUnlocked = false; render(); },
+  testLeader() { const n = ($('#lb-n')?.value || '').trim() || 'Sample Owner'; showLeaderBanner(n, true); },
   apEdit(el) {
     const c = S.apCache; if (!c) return; S.apOwner = { id: el.dataset.owner, name: el.dataset.name, sel: [...(c.picks[el.dataset.owner] || [])] }; apDialog();
   },
@@ -1744,6 +1828,18 @@ const forms = {
     const d = new FormData(f);
     const r = await run(() => S.sb.from('profiles').update({ display_name: d.get('name').trim(), timezone: d.get('tz'), notify_email: d.has('email'), notify_results: d.has('results') }).eq('user_id', S.me.user_id), 'Saved.');
     if (r) await loadMe(); render();
+  },
+  async remind(f) {
+    const d = new FormData(f), own = d.get('mode') === 'own', hrs = [72, 48, 24, 12, 6, 3, 2, 1].filter(h => d.has('h' + h));
+    const r = await run(() => S.sb.from('profiles').update({ remind_hours: own ? hrs : null }).eq('user_id', S.me.user_id), 'Reminder times saved.');
+    if (r) await loadMe(); render();
+  },
+  async announce(f) {
+    const d = new FormData(f), title = (d.get('title') || '').trim(), body = (d.get('body') || '').trim();
+    if (!title || !body) { flash('Add a title and a message.', 'err'); return; }
+    if (!confirm('Send this announcement to all owners now?')) return;
+    const r = await run(() => S.sb.rpc('send_announcement', { p_title: title, p_body: body }));
+    if (r) { const x = r.data || {}; flash(`Sent: ${x.push || 0} push, ${x.email || 0} email.${x.nobody ? ' ' + x.nobody + ' owner(s) have both turned off.' : ''}`, 'ok'); render(); }
   },
   async alerts(f) {
     const d = new FormData(f), hours = [72, 48, 24, 12, 6, 3, 2, 1].filter(h => d.has('h' + h));
