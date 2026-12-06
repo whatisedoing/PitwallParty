@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.13.0';
+const VERSION = '0.14.0';
 const COPYRIGHT = '© 2026 Ethan. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -434,10 +434,11 @@ function profileView() {
     <form data-form="profile" style="display:flex;flex-direction:column;gap:12px">
       <div class="field"><label for="p-name">Display name</label><input class="inp" id="p-name" name="name" value="${esc(m.display_name)}" required></div>
       <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
-      <label class="check"><input type="checkbox" name="email" ${m.notify_email ? 'checked' : ''}> Email me pick reminders</label>
+      <label class="check"><input type="checkbox" name="email" ${m.notify_email ? 'checked' : ''}> Email me reminders and alerts</label>
+      <label class="check"><input type="checkbox" name="results" ${m.notify_results ? 'checked' : ''}> Tell me when race results are posted</label>
       <button class="btn" type="submit">Save</button></form></div>
-    <div class="card plain"><div class="h2">Pick reminders</div>
-      <div class="small muted">You get a nudge before picks lock if you haven't made all of them yet. Email is the checkbox above. Push pops up on your phone and is set up per device.</div>
+    <div class="card plain"><div class="h2">Reminders &amp; alerts</div>
+      <div class="small muted">You get a nudge before picks lock if you haven't made all of them yet. If you tick "Tell me when race results are posted", you also get a short message with your points and standing once the results are in. Email is the first checkbox above. Push pops up on your phone and is set up per device.</div>
       <div id="pushbox" class="small muted">Checking this device…</div></div>
     <div class="card plain"><div class="muted small">Signed in as ${esc(S.session.user.email)}</div>
       <button class="btn ghost" data-act="signout">Sign out</button></div>`;
@@ -1741,7 +1742,7 @@ const forms = {
   },
   async profile(f) {
     const d = new FormData(f);
-    const r = await run(() => S.sb.from('profiles').update({ display_name: d.get('name').trim(), timezone: d.get('tz'), notify_email: d.has('email') }).eq('user_id', S.me.user_id), 'Saved.');
+    const r = await run(() => S.sb.from('profiles').update({ display_name: d.get('name').trim(), timezone: d.get('tz'), notify_email: d.has('email'), notify_results: d.has('results') }).eq('user_id', S.me.user_id), 'Saved.');
     if (r) await loadMe(); render();
   },
   async alerts(f) {
