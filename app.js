@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.17.0';
+const VERSION = '0.18.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -717,8 +717,21 @@ async function seasonAdmin() {
   const mults = (s.multipliers && s.multipliers.length) ? s.multipliers : [];
   await loadRaces();
   const unplayed = S.races.filter(r => ['scheduled', 'open', 'locked', 'results_pending'].includes(r.status));
+  S.scoring = null; const scq = await loadScoring(), spc = scq.sprint || {}, rcs = scq.race || {};
+  const sprintCard = `<div class="card plain"><div class="h2">Sprint races</div>
+    <div class="muted small">Optional. On sprint weekends every owner picks one of their drivers as a Sprint Pick. That driver also scores in the Saturday sprint, with the points below times the multiplier. Mark which weekends are sprints under Races, then Edit (a calendar load marks them for you).</div>
+    <form data-form="sprint" style="display:flex;flex-direction:column;gap:12px">
+      <label class="check"><input type="checkbox" name="en" ${spc.enabled ? 'checked' : ''}> Score sprint races this season</label>
+      <div class="field"><span class="lbl">Where sprint prize money comes from</span>
+        <label class="check"><input type="radio" name="mode" value="combined" ${spc.pot_mode === 'separate' ? '' : 'checked'}> Added to the weekend pot (sprint points count with the race points)</label>
+        <label class="check"><input type="radio" name="mode" value="separate" ${spc.pot_mode === 'separate' ? 'checked' : ''}> Its own sub-pot, carved out of the weekend pot</label></div>
+      <div class="field"><label for="sp-pct">Sub-pot size (% of the weekend pot, only used for the sub-pot option)</label><input class="inp s3" id="sp-pct" name="pct" type="number" min="0" max="100" step="1" inputmode="decimal" value="${Number(spc.sprint_pot_pct ?? 25)}"></div>
+      <div class="field"><label for="sp-pts">Sprint points, 1st place first (comma separated)</label><input class="inp" id="sp-pts" name="pts" value="${esc((spc.points_table || [8, 7, 6, 5, 4, 3, 2, 1]).join(', '))}"></div>
+      <div class="frow"><div class="field"><label for="sp-tr">Triple bonus (all ${s.picks_per_owner} race picks score)</label><input class="inp s3" id="sp-tr" name="triple" type="number" step="0.5" inputmode="decimal" value="${Number(rcs.triple_bonus ?? 30)}"></div>
+        <div class="field"><label for="sp-qd">Quadruple bonus (all race picks AND the Sprint Pick score; replaces the triple)</label><input class="inp s3" id="sp-qd" name="quad" type="number" step="0.5" inputmode="decimal" value="${Number(spc.quad_bonus ?? 40)}"></div></div>
+      <button class="btn" type="submit">Save sprint settings</button></form></div>`;
   const lg = await S.sb.from('audit_log').select('at,op,row_data').eq('table_name', 'automation').order('id', { ascending: false }).limit(8);
-  const OPS = { results_loaded: 'Race results loaded', standings_loaded: 'FIA standings loaded', sheet_published: 'Next sheet published', error: 'Problem', pot_redistributed: 'Pot moved' };
+  const OPS = { results_loaded: 'Race results loaded', standings_loaded: 'FIA standings loaded', sheet_published: 'Next sheet published', error: 'Problem', pot_redistributed: 'Pot moved', sprint_loaded: 'Sprint results loaded' };
   const roundOf = id => S.races.find(r => r.id === id)?.round;
   const autopilot = lg.error ? '' : `<div class="card plain"><div class="h2">Autopilot</div>
       <div class="muted small">Every 10 minutes the database locks races at their deadline, loads results and FIA standings after each race, and publishes the next sheet. Latest activity:</div>
@@ -747,6 +760,7 @@ async function seasonAdmin() {
     <div class="card plain"><div class="h2">Race pots</div><div class="muted small">${esc(potTxt)}</div>
       <div class="muted small">Pots are shared out at random between the min and max, then add up to exactly 100%. Only races that haven't started are changed.</div>
       <button class="btn ghost" data-act="genPots">${pot ? 'Re-roll the race pots' : 'Generate the race pots'}</button></div>
+    ${sprintCard}
     ${autopilot}
     ${create}
     ${unplayed.length ? `<div class="card plain"><div class="h2">Cancel the season</div><div class="muted small">Stops every race that hasn't been finalized. You'll be asked what happens to the money in those pots.</div>
@@ -761,7 +775,7 @@ async function scheduleAdmin() {
   await loadRaces();
   const tz = s.timezone;
   const list = S.races.map(r => `<div class="item"><div class="head"><div><b>R${r.round} · ${esc(shortName(r.name))}</b>
-      <div class="muted small">Race ${esc(fmt(r.race_start))}</div><div class="muted small">Picks lock ${esc(fmt(r.pick_deadline))}</div></div>
+      <div class="muted small">Race ${esc(fmt(r.race_start))}${r.is_sprint ? ' · <b style="color:var(--amber)">SPRINT</b>' : ''}</div><div class="muted small">Picks lock ${esc(fmt(r.pick_deadline))}</div></div>
       <div style="text-align:right"><span class="pill ${r.status === 'final' ? 'green' : r.status === 'cancelled' ? 'red' : 'grey'}">${esc(r.status.replace('_', ' ').toUpperCase())}</span>
       <div class="mono small muted" style="margin-top:4px">${Number(r.pot_pct).toFixed(2)}%</div></div></div>
       <div class="rowbtns"><button class="btn small ghost" data-act="editRace" data-id="${r.id}">Edit</button>
@@ -872,6 +886,28 @@ function raceNav(list, race, kind, curId) {
     ${race.id !== curId ? `<button class="btn small ghost" style="align-self:center" data-act="raceCurrent" data-kind="${kind}">${kind === 'pick' ? 'Back to current race' : 'Back to latest race'}</button>` : ''}`;
 }
 const raceListFor = kind => kind === 'pick' ? S.races.filter(r => r.status !== 'cancelled') : S.races.filter(r => ['final', 'results_pending'].includes(r.status));
+async function loadScoring() {
+  if (S.scoring && S.scoring.sid === S.season.id) return S.scoring;
+  const sc = await S.sb.from('season_scoring').select('*').eq('season_id', S.season.id);
+  const rows = sc.data || [];
+  S.scoring = { sid: S.season.id, race: rows.find(x => x.session_type === 'race') || {}, sprint: rows.find(x => x.session_type === 'sprint') || {} };
+  return S.scoring;
+}
+const isSprintWeekend = race => !!(race && race.is_sprint && S.scoring && S.scoring.sprint && S.scoring.sprint.enabled);
+/* the sprint pick that counts: the one chosen if still among the picks, otherwise the biggest multiplier */
+function effSprint(rowsPicked) {
+  const byRank = Object.fromEntries((S.pc?.rows || []).map(r => [r.row_rank, r]));
+  if (S.sprintSel && rowsPicked.includes(S.sprintSel)) return S.sprintSel;
+  return [...rowsPicked].sort((a, b) => Number(byRank[b]?.multiplier || 0) - Number(byRank[a]?.multiplier || 0) || b - a)[0] ?? null;
+}
+function sprintBoxHtml() {
+  const sc = S.scoring.sprint, pts = (sc.points_table || []).length, top = (sc.points_table || [])[0];
+  const byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r])), sel = [...S.sel].sort((a, b) => a - b), eff = effSprint(sel);
+  return `<div class="eyebrow">Sprint Pick</div>
+    <div class="small muted">This is a sprint weekend. One of your picks also scores in the Saturday sprint (top ${pts} score, ${fmtPts(top)} points for 1st, times the multiplier). Picks and Sprint Pick lock together.</div>
+    ${sel.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${sel.map(rk => { const r = byRank[rk]; return `<button type="button" class="btn small ${rk === eff ? '' : 'ghost'}" data-act="sprintPick" data-row="${rk}" aria-pressed="${rk === eff}">${esc(r?.drivers?.code || '?')} ×${Number(r?.multiplier || 0).toFixed(1)}</button>`; }).join('')}</div>
+      <div class="small muted">${S.sprintSel && sel.includes(S.sprintSel) ? 'Your choice' : 'Not chosen yet: your highest multiplier will be used'}</div>` : '<div class="small muted">Choose your drivers first, then pick which one runs in the sprint.</div>'}`;
+}
 function pickSlotsHtml() {
   const need = S.season.picks_per_owner, byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r]));
   return Array.from({ length: need }, (_, i) => {
@@ -888,6 +924,7 @@ function paintPickSel() {
     if (b.children[4]) b.children[4].style.color = on ? 'var(--amber)' : 'var(--text)';
   });
   const sl = document.querySelector('.dock .slots'); if (sl) sl.innerHTML = pickSlotsHtml();
+  const sb = document.getElementById('sprintbox'); if (sb && S.scoring) sb.innerHTML = sprintBoxHtml();
   const sv = document.querySelector('.dock [data-act="savePicks"]');
   if (sv) { sv.disabled = S.sel.length !== need; sv.textContent = `${S.pc.mine.length ? 'Update picks' : 'Save picks'} · ${S.sel.length} / ${need}`; }
 }
@@ -936,7 +973,11 @@ async function picksView() {
   }
   const head = raceHead({ race, total: list.length, tag: isCur ? ' · current' : '', pills: timePill + pursePillHtml(s, race) }) + raceNav(list, race, 'pick', current.id);
   if (!race.sheet_published) return `${head}<div class="card plain"><div class="muted">The driver list for this race isn't ready yet. You'll see it here as soon as it is${race.pick_deadline ? ' (picks lock ' + esc(fmt(race.pick_deadline)) + ')' : ''}.</div></div>`;
-  if (!S.pc || S.pc.raceId !== race.id || S.pcStale) { S.pc = await loadSheet(race); S.sel = [...S.pc.mine]; S.pcStale = false; }
+  await loadScoring();
+  if (!S.pc || S.pc.raceId !== race.id || S.pcStale) {
+    S.pc = await loadSheet(race); S.sel = [...S.pc.mine]; S.pcStale = false; S.sprintSel = null;
+    if (isSprintWeekend(race)) { const sp = await S.sb.from('sprint_picks').select('row_rank').eq('race_id', race.id).eq('owner_id', S.me.user_id).maybeSingle(); S.sprintSel = sp.data?.row_rank ?? null; }
+  }
   const sel = locked ? S.pc.mine : S.sel, ended = S.pc.ended && !hide;
   const byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r]));
   const cols = ended ? '20px minmax(0,1fr) 34px 46px 30px 40px' : '26px minmax(0,1fr) 38px 50px 36px';
@@ -953,13 +994,14 @@ async function picksView() {
   let pastDock = '';
   if (ended && S.pc.mine.length) {
     const [rp1, ps1] = await Promise.all([
-      S.sb.from('v_owner_race_points').select('points,payout').eq('race_id', race.id).eq('owner_id', S.me.user_id).maybeSingle(),
+      S.sb.from('v_owner_race_points').select('points,payout,sprint_points').eq('race_id', race.id).eq('owner_id', S.me.user_id).maybeSingle(),
       S.sb.from('v_owner_session_points').select('bonus_points').eq('race_id', race.id).eq('session_type', 'race').eq('owner_id', S.me.user_id).maybeSingle()]);
     const mineRows = [...S.pc.mine].sort((a, b) => a - b).map(x => byRank[x]).filter(Boolean);
     const bon = Number(ps1.data?.bonus_points || 0), tot = rp1.data ? Number(rp1.data.points) : mineRows.reduce((a, r) => a + Number(r.here || 0), 0) + bon;
     pastDock = `<div class="card dock pdock"><div class="eyebrow">Your weekend · ${esc(shortName(race.name))}</div><div class="pd-body">
       <div class="pd-list">${mineRows.map(r => `<div class="pd-row"><i class="tb" style="background:${teamColor(r.drivers?.team)}"></i><b>${esc(r.drivers?.code || '?')}</b><span class="muted">×${Number(r.multiplier).toFixed(1)}</span><span class="pd-pts">${fmtPts(r.here)}</span></div>`).join('')}
-        ${bon ? `<div class="pd-row" style="color:var(--green)"><b>Bonus</b><span class="pd-pts">+${fmtPts(bon)}</span></div>` : ''}</div>
+        ${bon ? `<div class="pd-row" style="color:var(--green)"><b>Bonus</b><span class="pd-pts">+${fmtPts(bon)}</span></div>` : ''}
+        ${rp1.data && Number(rp1.data.sprint_points) > 0 ? `<div class="pd-row"><b>Sprint</b><span class="pd-pts">+${fmtPts(rp1.data.sprint_points)}</span></div>` : ''}</div>
       <div class="pd-total"><div class="pd-big">${fmtPts(tot)}</div><div class="small muted">points${rp1.data && Number(rp1.data.payout) > 0 ? ' · ' + money(rp1.data.payout) : ''}</div></div></div></div>`;
   }
   if (locked && !ended) {
@@ -970,8 +1012,14 @@ async function picksView() {
           <div class="pd-total"><div class="small muted">Race</div><div class="mono" style="font-weight:700;font-size:15px;line-height:1.3">${race.race_start ? esc(fmt(race.race_start, { weekday: 'short', hour: 'numeric', minute: '2-digit' })) : 'soon'}</div><div class="small muted">${hide ? 'results hidden<br>by your setting' : race.race_start && new Date(race.race_start) <= new Date() ? 'points pending<br>race results' : 'points arrive<br>after the race'}</div></div></div></div>`
       : `<div class="card dock pdock"><div class="eyebrow">Your picks · locked</div><div class="muted small">You didn't have any picks in for this race.</div></div>`;
   }
-  const footer = locked ? pastDock : `<div class="card dock"><div class="slots">${slots}</div>
-      <button class="btn" data-act="savePicks" ${S.sel.length === need ? '' : 'disabled'}>${S.pc.mine.length ? 'Update picks' : 'Save picks'} · ${S.sel.length} / ${need}</button></div>`;
+  let sprintBox = '';
+  if (isSprintWeekend(race)) {
+    if (!locked) sprintBox = `<div class="card plain" id="sprintbox" style="gap:8px">${sprintBoxHtml()}</div>`;
+    else if (S.pc.mine.length) { const eff = effSprint(S.pc.mine), r = byRank[eff];
+      sprintBox = `<div class="card plain" style="gap:4px"><div class="eyebrow">Sprint Pick</div><div><b>${esc(r?.drivers?.code || '?')}</b> <span class="muted">×${Number(r?.multiplier || 0).toFixed(1)}${S.sprintSel === eff ? '' : ' · default (highest multiplier)'}</span></div></div>`; }
+  }
+  const footer = (sprintBox) + (locked ? pastDock : `<div class="card dock"><div class="slots">${slots}</div>
+      <button class="btn" data-act="savePicks" ${S.sel.length === need ? '' : 'disabled'}>${S.pc.mine.length ? 'Update picks' : 'Save picks'} · ${S.sel.length} / ${need}</button></div>`);
   let everyone = '';
   if (locked) {
     const all = await S.sb.from('picks').select('owner_id,row_rank,profiles(display_name)').eq('race_id', race.id);
@@ -1175,7 +1223,7 @@ async function inboxView() {
 async function rulesView() {
   const se = S.season;
   if (!se) return `<div class="card plain"><div class="h2">Rules</div><div class="muted">There is no season yet.</div></div>`;
-  const sc = await S.sb.from('season_scoring').select('session_type,enabled,points_table,triple_bonus').eq('season_id', se.id);
+  const sc = await S.sb.from('season_scoring').select('session_type,enabled,points_table,triple_bonus,pot_mode,sprint_pot_pct,quad_bonus').eq('season_id', se.id);
   const rows = sc.data || [], race = rows.find(x => x.session_type === 'race') || { points_table: [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], triple_bonus: 30 }, sprint = rows.find(x => x.session_type === 'sprint' && x.enabled);
   const pt = (race.points_table || []).map(Number), mult = (se.multipliers || []).map(Number), pods = (se.podium_prizes || []).map(Number), k = se.picks_per_owner, n = S.ownerCount || 0;
   const ord = i => i + (['th', 'st', 'nd', 'rd'][(i % 100 >> 3 ^ 1 && i % 10 < 4) ? i % 10 : 0]);
@@ -1205,7 +1253,9 @@ async function rulesView() {
       <p>Your pick's points are the face value <b>times that rank's multiplier</b>. Add up all ${k} picks.</p>
       <div class="card" style="border-top-color:var(--amber);padding:10px 12px;gap:4px"><div class="eyebrow">Example</div><div>A driver ranked ${exRow} (×${exMult}) finishes ${ord(exPos)}: ${pt[exPos - 1] ?? 0} × ${exMult} = <b>${Math.round(exPts * 100) / 100} points</b>.</div></div>
       <p><b>Bonus:</b> if all ${k} of your picks finish in the points, you get <b>+${Number(race.triple_bonus)}</b> bonus points.</p>
-      ${sprint ? '<p class="small muted">Sprint races also score, using their own points table.</p>' : ''}`)
+      ${sprint ? `<p><b>Sprint weekends:</b> choose one of your picks as your <b>Sprint Pick</b>. It also scores in the Saturday sprint: top ${(sprint.points_table || []).length} score ${(sprint.points_table || []).map(Number).join(', ')} points, times the multiplier. Picks and Sprint Pick lock together; if you don't choose, your highest multiplier is used.</p>
+        <p><b>Sprint prize money:</b> ${sprint.pot_mode === 'separate' ? `${Number(sprint.sprint_pot_pct)}% of the weekend pot is a separate sprint pot, shared by sprint points only. The rest is shared by race points.` : 'sprint points are added to your race points and share the weekend pot.'}</p>
+        <p><b>Quadruple bonus:</b> if all ${k} race picks score <i>and</i> your Sprint Pick scores in the sprint, you get <b>+${Number(sprint.quad_bonus)}</b> instead of the triple bonus.</p>` : ''}`)
     + sect('Retirements and disqualifications', `<ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px">
         <li>A driver who <b>did not start</b>, for any reason, counts as a DNF and scores 0.</li>
         <li>A driver the FIA <b>disqualifies</b> counts as a DNF, and everyone behind moves up a place.</li>
@@ -1311,7 +1361,7 @@ async function raceView() {
     S.sb.from('v_session_scores').select('driver_id,finish_position,status,effective_position,base_points,row_rank,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id').eq('race_id', race.id),
     S.sb.from('drivers').select('id,code,name,nickname,team,headshot_url,vegas_odds'),
-    S.sb.from('v_owner_race_points').select('owner_id,display_name,points,all_owner_points,race_pot,payout').eq('race_id', race.id),
+    S.sb.from('v_owner_race_points').select('owner_id,display_name,points,all_owner_points,race_pot,payout,sprint_points,sprint_pot').eq('race_id', race.id),
     S.sb.from('v_owner_session_points').select('owner_id,n_scoring,bonus_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('picks').select('owner_id,row_rank').eq('race_id', race.id),
     S.sb.from('v_owner_race_points').select('owner_id,round,points').eq('season_id', s.id).lt('round', race.round)
@@ -1365,6 +1415,28 @@ async function raceView() {
       <span class="num rrp" style="${c || 'color:var(--mute)'}">${Number(o.points).toFixed(1)} pts</span><span class="num rrm">${money(o.payout)}</span></summary>${detail(o)}</details>`; }).join('');
   const head = raceHead({ race, total: S.races.filter(r => r.status !== 'cancelled').length, tag: '', pills: `<span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${race.status === 'final' ? 'FINAL' : 'PROVISIONAL'}</span>${pursePillHtml(s, race)}` })
     + raceNav(raceListFor('race'), race, 'race', done.at(-1).id);
+  let sprintCard = '';
+  await loadScoring();
+  if (isSprintWeekend(race)) {
+    const [ss, so, sp] = await Promise.all([
+      S.sb.from('v_session_scores').select('driver_id,finish_position,status,base_points,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'sprint'),
+      S.sb.from('v_owner_session_points').select('owner_id,pick_points').eq('race_id', race.id).eq('session_type', 'sprint'),
+      S.sb.from('v_sprint_pick_eff').select('owner_id,row_rank').eq('race_id', race.id)]);
+    const names = Object.fromEntries((rp.data || []).map(x => [x.owner_id, x.display_name]));
+    const spRow = Object.fromEntries((sp.data || []).map(x => [x.owner_id, x.row_rank]));
+    const fin = (ss.data || []).filter(x => x.status === 'classified' && Number(x.base_points) > 0).sort((a, b) => a.finish_position - b.finish_position);
+    const owners = (so.data || []).map(x => ({ id: x.owner_id, pts: Number(x.pick_points), row: spRow[x.owner_id] })).sort((a, b) => b.pts - a.pts);
+    const potLine = rp.data && rp.data[0] && Number(rp.data.find(x => Number(x.sprint_pot) > 0)?.sprint_pot) > 0 ? ` · sprint pot ${money(rp.data.find(x => Number(x.sprint_pot) > 0).sprint_pot)}` : '';
+    sprintCard = `<div class="sect"><span class="h2">Sprint results</span><span class="small muted">SATURDAY SPRINT${esc(potLine)}</span></div>` + (fin.length ? `
+      <div class="list">${fin.map((x, i) => { const d = drv[x.driver_id]; return `<div class="tr" style="grid-template-columns:34px minmax(0,1fr) auto;min-height:40px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><span class="mono small muted">P${x.finish_position}</span>
+        <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(d)}<span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d?.code || '')}</span></span>
+        <span class="num muted">${fmtPts(x.base_points)} pts</span></div>`; }).join('')}</div>
+      <div class="sect"><span class="h2">Sprint picks</span><span class="small muted">× multiplier</span></div>
+      <div class="list">${owners.map((o, i) => { const rr = sr.data.find(z => z.row_rank === o.row), d = drv[rr?.driver_id];
+        return `<div class="tr${o.id === S.me.user_id ? ' you' : ''}" style="grid-template-columns:minmax(0,1fr) auto auto;min-height:40px;${o.id === S.me.user_id ? '' : `background:${i % 2 ? 'var(--row2)' : 'var(--row)'}`}"><span class="nm">${esc(names[o.id] || '?')}</span>
+        <span class="mono small muted">${esc(d?.code || '?')} ×${Number(rr?.multiplier || 0).toFixed(1)}</span><span class="num" style="font-weight:700;color:${o.pts > 0 ? 'var(--text)' : 'var(--mute)'}">${fmtPts(o.pts)}</span></div>`; }).join('')}</div>`
+      : '<div class="card plain muted">Sprint results aren\'t in yet. They load on their own after the sprint.</div>');
+  }
   return `${head}
     ${race.status === 'results_pending' ? '<div class="msg">These results are provisional until the admin finalizes the race. Payouts can still change.</div>' : ''}
     ${mine ? `<div class="card" style="border-top-color:var(--amber)"><div class="split" style="align-items:center"><div><div class="eyebrow">Your race</div><div class="small muted">${Number(mine.points).toFixed(1)} points</div></div><div class="mono" style="font-size:26px;font-weight:700">${money(mine.payout)}</div></div></div>` : ''}
@@ -1372,7 +1444,8 @@ async function raceView() {
     ${scorersCard}
     <div class="sect"><span class="h2">Race results</span><span class="small muted">${totalPts.toFixed(1)} pts shared · tap a row</span></div>
     <div class="small" style="padding:0 4px"><span style="color:var(--purple)">● Top score</span> &nbsp; <span style="color:var(--green)">● Personal best</span></div>
-    <div class="list">${list || '<div class="muted" style="padding:8px 4px">No picks were made for this race.</div>'}</div>`;
+    <div class="list">${list || '<div class="muted" style="padding:8px 4px">No picks were made for this race.</div>'}</div>
+    ${sprintCard}`;
 }
 
 
@@ -1484,8 +1557,10 @@ async function resultsAdmin() {
     S.resRace = (list.find(r => r.status !== 'final' && r.race_start && new Date(r.race_start) <= now) || list.find(r => r.status !== 'final') || list.at(-1)).id;
   }
   const race = list.find(r => r.id === S.resRace);
+  await loadScoring();
+  if (!isSprintWeekend(race)) S.resSession = 'race'; const sess = S.resSession === 'sprint' ? 'sprint' : 'race';
   const [res, ent] = await Promise.all([
-    S.sb.from('results').select('driver_id,finish_position,status,raw_position_text,raw_status,needs_review,drivers(id,code,name,nickname,team,headshot_url)').eq('race_id', race.id).eq('session_type', 'race').order('finish_position').order('driver_id'),
+    S.sb.from('results').select('driver_id,finish_position,status,raw_position_text,raw_status,needs_review,drivers(id,code,name,nickname,team,headshot_url)').eq('race_id', race.id).eq('session_type', sess).order('finish_position').order('driver_id'),
     S.sb.from('race_entries').select('driver_id', { count: 'exact', head: true }).eq('race_id', race.id)
   ]);
   if (res.error) throw res.error;
@@ -1495,11 +1570,12 @@ async function resultsAdmin() {
       <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(r.drivers)}<span style="min-width:0"><span class="nm">${esc(dn(r.drivers))}</span><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.raw_status || '')}</div></span></span>
       <span class="pill ${r.status === 'classified' ? 'grey' : r.status === 'dq' ? 'red' : ''}" style="font-size:10px;padding:3px 7px">${STATUS_LABEL[r.status]}${r.needs_review ? ' ⚑' : ''}</span>
       <button class="btn small ghost" style="min-height:36px;padding:0 10px" data-act="editResult" data-code="${esc(r.drivers?.code)}" data-status="${r.status}" data-pos="${r.finish_position}" data-name="${esc(dn(r.drivers))}">Edit</button></div>`).join('');
-  return `<div class="card plain"><div class="field"><label for="rs-r">Race</label><select class="inp" id="rs-r" data-change="resrace">${list.map(r => `<option value="${r.id}" ${r.id === race.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))} (${esc(r.status.replace('_', ' '))})</option>`).join('')}</select></div>
+  const sessPick = isSprintWeekend(race) ? `<div class="seg" role="tablist" style="margin:0 0 8px"><a href="#" data-act="resSess" data-s="race" class="${sess === 'race' ? 'on' : ''}">Race</a><a href="#" data-act="resSess" data-s="sprint" class="${sess === 'sprint' ? 'on' : ''}">Sprint</a></div>` : '';
+  return `<div class="card plain">${sessPick}<div class="field"><label for="rs-r">Race</label><select class="inp" id="rs-r" data-change="resrace">${list.map(r => `<option value="${r.id}" ${r.id === race.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))} (${esc(r.status.replace('_', ' '))})</option>`).join('')}</select></div>
       <div class="rowbtns"><span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${esc(race.status.replace('_', ' ').toUpperCase())}</span>
         <span class="small muted">${res.data.length} results loaded${ent.count ? ' · ' + ent.count + ' on the grid' : ''}${s.review_results ? ' · review is ON' : ' · review is OFF (finalizes itself)'}</span></div></div>
     <div class="card plain"><div class="h2">Get the results</div><div class="muted small">Loads the official classification from the F1 data service. Loading again replaces earlier rows, but your manual edits are overwritten, so edit after loading.</div>
-      <form data-form="importresults"><button class="btn" type="submit">Load results for round ${race.round}</button></form></div>
+      <form data-form="importresults"><button class="btn" type="submit">Load ${sess === 'sprint' ? 'SPRINT' : 'race'} results for round ${race.round}</button></form></div>
     ${res.data.length ? `<div class="sect"><span class="h2">Classification</span>${flagged ? `<span class="pill red">${flagged} TO CHECK</span>` : ''}</div>
       ${flagged ? '<div class="msg">⚑ marks a driver who has a finishing position but isn\'t a clean finish. Check it, tap Edit if it needs changing, then finalize.</div>' : ''}
       <div class="muted small" style="padding:0 4px">Drag the handle to change the finishing order, then save it.</div>
@@ -1599,8 +1675,12 @@ const act = {
     if (S.sel.includes(r)) S.sel = S.sel.filter(x => x !== r); else if (S.sel.length < need) S.sel = [...S.sel, r]; else { flash(`You can only pick ${need}. Tap one to remove it first.`, 'err'); }
     paintPickSel();
   },
+  resSess(el) { S.resSession = el.dataset.s; render(); },
+  sprintPick(el) { S.sprintSel = +el.dataset.row; const sb = document.getElementById('sprintbox'); if (sb) sb.innerHTML = sprintBoxHtml(); },
   async savePicks() {
     const r = await run(() => S.sb.rpc('submit_picks', { p_race_id: S.pc.raceId, p_rows: [...S.sel].sort((a, b) => a - b) }), 'Picks saved.');
+    const rc = S.races.find(x => x.id === S.pc.raceId);
+    if (r && isSprintWeekend(rc)) { const eff = effSprint([...S.sel]); if (eff) await run(() => S.sb.rpc('set_sprint_pick', { p_race_id: S.pc.raceId, p_row_rank: eff })); }
     S.pcStale = true; render();
   },
   async publishSheet(el) {
@@ -1758,7 +1838,7 @@ const act = {
   async saveResultOrder() {
     const codes = [...document.querySelectorAll('#reslist [data-id]')].map(x => x.dataset.id);
     if (!confirm('Save this finishing order? Positions are renumbered from the top of the list.')) return;
-    await run(() => S.sb.rpc('set_result_order', { p_race_id: S.resRace, p_codes: codes, p_session: 'race' }), 'Finishing order saved.'); render();
+    await run(() => S.sb.rpc('set_result_order', { p_race_id: S.resRace, p_codes: codes, p_session: S.resSession === 'sprint' ? 'sprint' : 'race' }), 'Finishing order saved.'); render();
   },
   chartHi(el) { S.chart.hi = S.chart.hi === el.dataset.id ? null : el.dataset.id; const b = $('#chartbox'); if (b) b.innerHTML = chartHtml(); },
   async menu() {
@@ -1809,6 +1889,7 @@ const act = {
       <div class="field"><label for="er-f">Free Practice 1 (FP1) (${esc(tz)})</label><input class="inp" id="er-f" name="fp1" type="datetime-local" value="${toLocalInput(r.fp1_start, tz)}"></div>
       <div class="field"><label for="er-r">Race start (${esc(tz)})</label><input class="inp" id="er-r" name="race" type="datetime-local" value="${toLocalInput(r.race_start, tz)}"></div>
       <div class="field"><label for="er-d">Picks lock (${esc(tz)})</label><input class="inp" id="er-d" name="dl" type="datetime-local" value="${toLocalInput(r.pick_deadline, tz)}"></div>
+      <label class="check"><input type="checkbox" name="sprint" ${r.is_sprint ? 'checked' : ''}> Sprint weekend</label>
       <div class="field"><label for="er-p">Race pot (% of purse)</label><input class="inp" id="er-p" name="pot" type="number" step="0.0001" value="${r.pot_pct}"></div>
       <div class="rowbtns"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
   }
@@ -1924,18 +2005,18 @@ const forms = {
     await run(() => S.sb.rpc('replace_driver', { p_race_id: S.sheetRace, p_out_code: d.get('out').trim().toUpperCase(), p_in_code: d.get('inn').trim().toUpperCase() }), 'Driver swapped.'); S.pcStale = true; render();
   },
   async importresults(f) {
-    const race = S.races.find(r => r.id === S.resRace);
-    let list; try { list = (await jolpica(`${S.season.year}/${race.round}/results.json?limit=100`)).RaceTable.Races[0]?.Results || []; } catch (e) { flash(e.message, 'err'); return render(); }
+    const race = S.races.find(r => r.id === S.resRace), sess = S.resSession === 'sprint' ? 'sprint' : 'race';
+    let list; try { list = (await jolpica(`${S.season.year}/${race.round}/${sess === 'sprint' ? 'sprint' : 'results'}.json?limit=100`)).RaceTable.Races[0]?.[sess === 'sprint' ? 'SprintResults' : 'Results'] || []; } catch (e) { flash(e.message, 'err'); return render(); }
     if (!list.length) { flash(`No results are published for round ${race.round} yet.`, 'err'); return render(); }
     const known = new Set((await S.sb.from('drivers').select('code')).data.map(d => d.code));
     const missing = list.filter(x => !known.has(x.Driver.code)).map(x => x.Driver.code);
     if (missing.length) { flash(`These drivers aren't in your driver list: ${missing.join(', ')}. Add them under Grid, then load again.`, 'err'); return render(); }
     const rows = list.map(x => ({ code: x.Driver.code, position: +x.position, position_text: x.positionText, status: x.status }));
-    await run(() => S.sb.rpc('import_race_results', { p_race_id: race.id, p_rows: rows, p_session: 'race' }), `Loaded ${rows.length} results.`); render();
+    await run(() => S.sb.rpc('import_race_results', { p_race_id: race.id, p_rows: rows, p_session: sess }), `Loaded ${rows.length} ${sess === 'sprint' ? 'sprint ' : ''}results.`); render();
   },
   async editresult(f) {
     const d = new FormData(f);
-    await run(() => S.sb.rpc('set_result', { p_race_id: S.resRace, p_code: f.dataset.code, p_status: d.get('status'), p_position: +d.get('pos') || null, p_session: 'race' }), 'Result updated.');
+    await run(() => S.sb.rpc('set_result', { p_race_id: S.resRace, p_code: f.dataset.code, p_status: d.get('status'), p_position: +d.get('pos') || null, p_session: S.resSession === 'sprint' ? 'sprint' : 'race' }), 'Result updated.');
     closeDialog(); render();
   },
   async newpw(f) {
@@ -2008,7 +2089,7 @@ const forms = {
     const rows = races.filter(x => !have.has(+x.round)).map(x => {
       const fp1 = x.FirstPractice ? `${x.FirstPractice.date}T${x.FirstPractice.time || '00:00:00Z'}` : null;
       const race = `${x.date}T${x.time || '00:00:00Z'}`;
-      return { season_id: s.id, round: +x.round, name: x.raceName, locality: x.Circuit?.Location?.locality || null, country: x.Circuit?.Location?.country || null, fp1_start: fp1 ? new Date(fp1).toISOString() : null, race_start: new Date(race).toISOString(), pick_deadline: fp1 ? eveningBefore(new Date(fp1).toISOString(), s.timezone, hhmm) : null };
+      return { season_id: s.id, round: +x.round, name: x.raceName, locality: x.Circuit?.Location?.locality || null, country: x.Circuit?.Location?.country || null, fp1_start: fp1 ? new Date(fp1).toISOString() : null, race_start: new Date(race).toISOString(), is_sprint: !!x.Sprint, pick_deadline: fp1 ? eveningBefore(new Date(fp1).toISOString(), s.timezone, hhmm) : null };
     });
     if (!rows.length) { flash('All of those races are already loaded.', 'ok'); return render(); }
     await run(() => S.sb.from('races').insert(rows), `Added ${rows.length} races. Next: generate the race pots on the Season tab.`); render();
@@ -2017,9 +2098,18 @@ const forms = {
     const d = new FormData(f); const tz = S.season.timezone; const fp1 = fromLocalInput(d.get('fp1'), tz);
     await run(() => S.sb.from('races').insert({ season_id: S.season.id, round: +d.get('round'), name: d.get('name').trim(), fp1_start: fp1, race_start: fromLocalInput(d.get('race'), tz), pick_deadline: fp1 ? eveningBefore(fp1, tz, '21:30') : null }), 'Race added.'); render();
   },
+  async sprint(f) {
+    const d = new FormData(f), pts = String(d.get('pts') || '').split(/[\s,]+/).filter(Boolean).map(Number);
+    if (!pts.length || pts.some(x => !isFinite(x) || x < 0)) { flash('Enter the sprint points as numbers separated by commas, for example 8, 7, 6, 5, 4, 3, 2, 1.', 'err'); return; }
+    const pct = +d.get('pct'); if (!isFinite(pct) || pct < 0 || pct > 100) { flash('The sub-pot size must be between 0 and 100.', 'err'); return; }
+    const a = await run(() => S.sb.from('season_scoring').update({ enabled: d.has('en'), pot_mode: d.get('mode') === 'separate' ? 'separate' : 'combined', sprint_pot_pct: pct, points_table: pts, quad_bonus: +d.get('quad') || 0 }).eq('season_id', S.season.id).eq('session_type', 'sprint'));
+    if (!a) return;
+    await run(() => S.sb.from('season_scoring').update({ triple_bonus: +d.get('triple') || 0 }).eq('season_id', S.season.id).eq('session_type', 'race'), 'Sprint settings saved.');
+    S.scoring = null; S.pcStale = true; render();
+  },
   async editrace(f) {
     const d = new FormData(f); const tz = S.season.timezone;
-    await run(() => S.sb.from('races').update({ name: d.get('name').trim(), fp1_start: fromLocalInput(d.get('fp1'), tz), race_start: fromLocalInput(d.get('race'), tz), pick_deadline: fromLocalInput(d.get('dl'), tz), pot_pct: +d.get('pot') || 0 }).eq('id', f.dataset.id), 'Race saved.');
+    await run(() => S.sb.from('races').update({ name: d.get('name').trim(), fp1_start: fromLocalInput(d.get('fp1'), tz), race_start: fromLocalInput(d.get('race'), tz), pick_deadline: fromLocalInput(d.get('dl'), tz), is_sprint: d.has('sprint'), pot_pct: +d.get('pot') || 0 }).eq('id', f.dataset.id), 'Race saved.');
     closeDialog(); render();
   }
 };
