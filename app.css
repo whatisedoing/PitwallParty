@@ -295,3 +295,9 @@ dialog:focus,dialog:focus-visible,dialog#dlg:focus,dialog#dlg:focus-visible,.dca
 .leaderbar .lb-name{color:var(--amber);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.leaderbar{transition:opacity .3s ease;transform:translate(-50%,0)}}
 textarea.inp{resize:vertical;min-height:84px;font-family:inherit}
+
+/* v0.16 */
+.leaderbar{min-height:76px;justify-content:center;text-align:center;flex-wrap:wrap;gap:2px 10px;padding:14px 16px;font-size:clamp(16px,4.7vw,27px)}
+.leaderbar .lb-lbl,.leaderbar .lb-name{white-space:normal;overflow:visible;text-overflow:clip}
+.card.gate{align-items:stretch;gap:12px;text-align:center}
+.card.gate .btn{width:100%}

@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -62,7 +62,7 @@ function showLeaderBanner(name, now) {
   const go = () => {
     document.getElementById('leaderbar')?.remove();
     const el = document.createElement('div'); el.id = 'leaderbar'; el.className = 'leaderbar'; el.setAttribute('role', 'status');
-    el.innerHTML = `<span class="lb-p">P1</span><span class="lb-lbl">New league leader</span><span class="lb-name">${esc(name)}</span>`;
+    el.innerHTML = `<span class="lb-lbl">New league leader</span><span class="lb-name">${esc(name)}</span>`;
     el.addEventListener('click', () => el.classList.remove('in'));
     document.body.appendChild(el);
     requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
@@ -75,6 +75,7 @@ function showLeaderBanner(name, now) {
 async function checkLeader() {
   if (S.leaderChecked || !S.season || !S.me || !S.me.approved) return; S.leaderChecked = true;
   try {
+    if (S.me.spoiler_guard) { await loadRaces(); if (spoilerGate()) { S.leaderChecked = false; return; } }
     const { data } = await S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,season_rank').eq('season_id', S.season.id).eq('season_rank', 1);
     if (!data || !data.length || !data.some(r => Number(r.earned) > 0)) return;
     S.leaderGuess = data.map(r => r.display_name).join(' & ');
@@ -314,6 +315,7 @@ async function homeView() {
         ${next.pick_deadline ? `<span class="pill" data-deadline="${esc(next.pick_deadline)}"></span>` : ''}</div>
       <a class="btn" href="#/picks">${open ? 'Edit your picks' : 'Picks open when the driver list is ready'}</a></div>`;
   } else card = `<div class="card plain"><div class="h2">${S.races.length ? 'Season complete' : 'No races yet'}</div><div class="muted">${S.races.length ? 'All races are finished.' : 'The schedule has not been added yet.'}</div></div>`;
+  { const gate = spoilerGate(); if (gate) return gateView(gate) + card; }
   buildChart(tot.data || [], rp.data);
   let notices = '';
   if (anyAdmin()) {
@@ -477,6 +479,8 @@ function profileView() {
       <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
       <label class="check"><input type="checkbox" name="email" ${m.notify_email ? 'checked' : ''}> Email me reminders and alerts</label>
       <label class="check"><input type="checkbox" name="results" ${m.notify_results ? 'checked' : ''}> Tell me when race results are posted</label>
+      <label class="check"><input type="checkbox" name="spoiler" ${m.spoiler_guard ? 'checked' : ''}> Spoiler protection: hide the latest race's results until I tap "Reveal"</label>
+      <div class="small muted" style="margin-top:-4px">Your picks stay visible. If you also tick "Tell me when race results are posted", those messages include your points.</div>
       <button class="btn" type="submit">Save</button></form></div>
     <div class="card plain"><div class="h2">Reminders &amp; alerts</div>
       <div class="small muted">You get a nudge before picks lock if you haven't made all of them yet. If you tick "Tell me when race results are posted", you also get a short message with your points and standing once the results are in. Email is the first checkbox above. Push pops up on your phone and is set up per device.</div>
@@ -741,14 +745,15 @@ function hsUrl(d) {
   return p.replace(/\{code_lower\}/gi, String(d.code || '').toLowerCase()).replace(/\{code\}/gi, d.code || '')
     .replace(/\{slug\}/gi, slug(d.name)).replace(/\{first\}/gi, slug(first)).replace(/\{last\}/gi, slug(last));
 }
+const hsDone = new Set();   // photo addresses that have already loaded once
 const tface = (d, size = 30) => {
   const u = hsUrl(d), c = teamColor(d?.team);
   if (!u) return tbar(d?.team);
-  return `<span class="face${d.id ? ' tap' : ''}" ${d.id ? `data-act="driverCard" data-id="${d.id}" role="button" tabindex="0" aria-label="${esc(dn(d))}: driver profile"` : ''} style="width:${size}px;height:${size}px;--tc:${c}"><img class="face-img" src="${esc(u)}" alt="" decoding="async" referrerpolicy="no-referrer"></span>`;
+  return `<span class="face${hsDone.has(u) ? ' on' : ''}${d.id ? ' tap' : ''}" ${d.id ? `data-act="driverCard" data-id="${d.id}" role="button" tabindex="0" aria-label="${esc(dn(d))}: driver profile"` : ''} style="width:${size}px;height:${size}px;--tc:${c}"><img class="face-img" src="${esc(u)}" alt="" decoding="async" referrerpolicy="no-referrer"></span>`;
 };
 // A photo fades in over the silhouette when it arrives. If it can't be found, the silhouette simply stays.
 document.addEventListener('change', e => { if (e.target && e.target.name === 'mode') { const g = document.getElementById('ownhrs'); if (g) g.style.opacity = e.target.value === 'own' ? '' : '.5'; } });
-document.addEventListener('load', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.classList.contains('face-img') && t.parentElement) t.parentElement.classList.add('on'); }, true);
+document.addEventListener('load', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.classList.contains('face-img') && t.parentElement) { hsDone.add(t.getAttribute('src')); t.parentElement.classList.add('on'); } }, true);
 document.addEventListener('error', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.classList.contains('face-img') && t.parentElement) t.parentElement.classList.add('bad'); }, true);
 // Quietly fetch every driver's photo once after sign-in, a few at a time, so later screens show them instantly.
 async function warmHeadshots() {
@@ -756,7 +761,7 @@ async function warmHeadshots() {
   try {
     const { data } = await S.sb.from('drivers').select('id,code,name,team,headshot_url'); if (!data) return;
     const urls = [...new Set(data.map(hsUrl).filter(Boolean))]; let i = 0;
-    const worker = async () => { while (i < urls.length) { const u = urls[i++]; await new Promise(res => { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.onload = im.onerror = res; im.src = u; setTimeout(res, 20000); }); } };
+    const worker = async () => { while (i < urls.length) { const u = urls[i++]; await new Promise(res => { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.onload = () => { hsDone.add(u); res(); }; im.onerror = res; im.src = u; setTimeout(res, 20000); }); } };
     await Promise.all([worker(), worker(), worker()]);
   } catch (e) { /* photos are optional */ }
 }
@@ -825,6 +830,26 @@ function paintPickSel() {
   const sv = document.querySelector('.dock [data-act="savePicks"]');
   if (sv) { sv.disabled = S.sel.length !== need; sv.textContent = `${S.pc.mine.length ? 'Update picks' : 'Save picks'} · ${S.sel.length} / ${need}`; }
 }
+function spoilerBlock() {
+  const r = spoilerGate(); if (!r) return false;
+  dialog(`<div style="display:flex;flex-direction:column;gap:10px"><div class="h2">Hidden for now</div>
+    <div class="muted small">Spoiler protection is on, and the driver and owner stats include the race that just finished.</div>
+    <div class="rowbtns"><button class="btn" data-act="revealResults">Reveal race results</button><button class="btn ghost" data-act="closeDlg">Not yet</button></div></div>`);
+  return true;
+}
+function latestEnded() { const e = (S.races || []).filter(raceEnded); return e.length ? e.reduce((a, b) => b.round > a.round ? b : a) : null; }
+/* The race whose results this owner is still hiding (spoiler protection), or null. */
+function spoilerGate() {
+  if (!S.me || !S.me.spoiler_guard || !S.season) return null;
+  const r = latestEnded(); if (!r) return null;
+  let seen = null; try { seen = localStorage.getItem('f1_rev_' + S.season.id); } catch (e) {}
+  return seen === String(r.id) ? null : r;
+}
+function gateView(r) {
+  return `<div class="card gate"><div class="eyebrow">Round ${r.round} · ${esc(shortName(r.name))}</div><div class="h2" style="font-size:22px">Race results are in</div>
+    <div class="muted small">Spoiler protection is on, so this race's results, points and standings are hidden. Your picks are still on the Picks tab.</div>
+    <button class="btn" data-act="revealResults">Reveal race results</button><a class="btn ghost" href="#/picks">View my picks</a></div>`;
+}
 async function picksView() {
   const s = S.season;
   if (!s) return soon('Your picks');
@@ -834,9 +859,10 @@ async function picksView() {
   const current = list.find(r => r.status === 'open' && r.sheet_published) || list.find(r => !['final', 'cancelled'].includes(r.status)) || list.at(-1);
   if (!list.find(r => r.id === S.pickRaceId)) S.pickRaceId = current.id;
   const race = list.find(r => r.id === S.pickRaceId), idx = list.indexOf(race), isCur = race.id === current.id;
+  const gate0 = spoilerGate(), hide = !!gate0 && gate0.id === race.id;
   const need = s.picks_per_owner;
   const locked = !race.pick_deadline || new Date(race.pick_deadline) <= new Date() || race.status !== 'open';
-  const timePill = raceEnded(race) ? `<span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${race.status === 'final' ? 'FINAL' : 'PROVISIONAL'}</span>`
+  const timePill = raceEnded(race) && !hide ? `<span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${race.status === 'final' ? 'FINAL' : 'PROVISIONAL'}</span>`
     : race.pick_deadline ? (locked ? '<span class="pill grey">LOCKED</span>' : `<button type="button" class="pill flip" data-act="flipTime" data-dl="${esc(race.pick_deadline)}" aria-label="Switch between time left and deadline"></button>`) : '';
   let countLine = '';
   if (!raceEnded(race) && race.sheet_published) {
@@ -850,7 +876,7 @@ async function picksView() {
   const head = raceHead({ race, total: list.length, tag: isCur ? ' · current' : '', pills: timePill + pursePillHtml(s, race) }) + raceNav(list, race, 'pick', current.id);
   if (!race.sheet_published) return `${head}<div class="card plain"><div class="muted">The driver list for this race isn't ready yet. You'll see it here as soon as it is${race.pick_deadline ? ' (picks lock ' + esc(fmt(race.pick_deadline)) + ')' : ''}.</div></div>`;
   if (!S.pc || S.pc.raceId !== race.id || S.pcStale) { S.pc = await loadSheet(race); S.sel = [...S.pc.mine]; S.pcStale = false; }
-  const sel = locked ? S.pc.mine : S.sel, ended = S.pc.ended;
+  const sel = locked ? S.pc.mine : S.sel, ended = S.pc.ended && !hide;
   const byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r]));
   const cols = ended ? '20px minmax(0,1fr) 34px 46px 30px 40px' : '26px minmax(0,1fr) 38px 50px 36px';
   const colHead = `<div class="eyebrow" style="display:grid;grid-template-columns:${cols};column-gap:6px;padding:0 10px"><span>Rank</span><span>Driver</span><span style="text-align:center">FIA</span><span style="text-align:center">FTSY</span><span style="text-align:center;font-size:15px;line-height:1">×</span>${ended ? '<span style="text-align:center">Race</span>' : ''}</div>`;
@@ -880,7 +906,7 @@ async function picksView() {
     pastDock = mineRows.length
       ? `<div class="card dock pdock"><div class="eyebrow">Your picks · locked in</div><div class="pd-body">
           <div class="pd-list">${mineRows.map(r => `<div class="pd-row"><i class="tb" style="background:${teamColor(r.drivers?.team)}"></i><b>${esc(r.drivers?.code || '?')}</b><span class="muted" style="font-family:Inter,sans-serif;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(dn(r.drivers))}</span><span class="pd-pts">×${Number(r.multiplier).toFixed(1)}</span></div>`).join('')}</div>
-          <div class="pd-total"><div class="small muted">Race</div><div class="mono" style="font-weight:700;font-size:15px;line-height:1.3">${race.race_start ? esc(fmt(race.race_start, { weekday: 'short', hour: 'numeric', minute: '2-digit' })) : 'soon'}</div><div class="small muted">points arrive<br>after the race</div></div></div></div>`
+          <div class="pd-total"><div class="small muted">Race</div><div class="mono" style="font-weight:700;font-size:15px;line-height:1.3">${race.race_start ? esc(fmt(race.race_start, { weekday: 'short', hour: 'numeric', minute: '2-digit' })) : 'soon'}</div><div class="small muted">${hide ? 'results hidden<br>by your setting' : race.race_start && new Date(race.race_start) <= new Date() ? 'points pending<br>race results' : 'points arrive<br>after the race'}</div></div></div></div>`
       : `<div class="card dock pdock"><div class="eyebrow">Your picks · locked</div><div class="muted small">You didn't have any picks in for this race.</div></div>`;
   }
   const footer = locked ? pastDock : `<div class="card dock"><div class="slots">${slots}</div>
@@ -890,7 +916,7 @@ async function picksView() {
     const all = await S.sb.from('picks').select('owner_id,row_rank,profiles(display_name)').eq('race_id', race.id);
     if (!all.error && all.data.length) {
       const g = {}; all.data.forEach(p => { (g[p.owner_id] ||= { name: p.profiles?.display_name || '?', rows: [] }).rows.push(p.row_rank); });
-      const ended2 = S.pc.ended;
+      const ended2 = ended;
       const items = Object.entries(g).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, o], i) => {
         const you = id === S.me.user_id, rws = o.rows.sort((a, b) => a - b).map(r => byRank[r]).filter(Boolean);
         const total = rws.reduce((a, r) => a + (ended2 ? Number(r.here) : 0), 0);
@@ -905,7 +931,7 @@ async function picksView() {
       everyone = `<div class="sect"><span class="h2">Everyone's picks</span><span class="small muted">tap a row for details</span></div><div class="list">${items}</div>`;
     }
   }
-  const title = locked ? (raceEnded(race) ? 'Drivers and points' : 'Picks are locked') : `Pick ${need} Drivers`;
+  const title = locked ? (ended ? 'Drivers and points' : 'Picks are locked') : `Pick ${need} Drivers`;
   return `${head}${countLine}<div class="h2" style="padding:6px 4px 0">${title}</div>
     <div class="list">${colHead}${rows}</div>
     <div class="small muted" style="padding:0 4px">FIA = championship points before this race. FTSY = fantasy points that driver has earned for the league (× multiplier) before this race. × = this race's multiplier.${ended ? ' Race = fantasy points earned in this race.' : ''}</div>${footer}${everyone}`;
@@ -1021,6 +1047,11 @@ async function sheetsAdmin() {
           <div class="field" style="flex:1"><label for="sw-i">In (code)</label><input class="inp" id="sw-i" name="inn" maxlength="3" required></div><button class="btn" type="submit">Swap</button></form></div>` : ''}`;
 }
 
+function apPaint() {
+  const o = S.apOwner, need = S.season.picks_per_owner;
+  document.querySelectorAll('#dlg [data-act="apToggle"]').forEach(b => { const on = o.sel.includes(+b.dataset.row); b.classList.toggle('sel', on); if (b.children[0]) b.children[0].classList.toggle('muted', !on); });
+  const sv = document.querySelector('#dlg [data-act="apSave"]'); if (sv) { sv.disabled = o.sel.length !== need; sv.textContent = `Save · ${o.sel.length} / ${need}`; }
+}
 function apDialog() {
   const o = S.apOwner, c = S.apCache, need = S.season.picks_per_owner;
   const keep = document.querySelector('#dlg .list')?.scrollTop || 0;
@@ -1124,6 +1155,7 @@ async function rulesView() {
 }
 async function moneyView() {
   const s = S.season; if (!s) return soon('Money');
+  await loadRaces(); { const gate = spoilerGate(); if (gate) return gateView(gate); }
   const admin = can('payments');
   const [bal, tot, pay] = await Promise.all([
     S.sb.from('v_my_balance').select('*').eq('season_id', s.id),
@@ -1201,6 +1233,7 @@ async function raceView() {
   if (!done.length) return `<div class="card plain"><div class="h2">Race breakdown</div><div class="muted">No race has results yet. The breakdown appears here after each race.</div></div>`;
   if (!done.find(r => r.id === S.raceSel)) S.raceSel = done.at(-1).id;
   const race = done.find(r => r.id === S.raceSel);
+  { const gate = spoilerGate(); if (gate && race.id === gate.id) return raceNav(raceListFor('race'), race, 'race', done.at(-1).id) + gateView(gate); }
   const [sc, sr, dr, rp, ps, pk, hist] = await Promise.all([
     S.sb.from('v_session_scores').select('driver_id,finish_position,status,effective_position,base_points,row_rank,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id').eq('race_id', race.id),
@@ -1405,8 +1438,13 @@ async function resultsAdmin() {
 
 /* ---------- actions (buttons) ---------- */
 const act = {
-  driverCard(el) { driverCard(+el.dataset.id); },
-  ownerCard(el) { ownerCard(el.dataset.id, el.dataset.name); },
+  driverCard(el) { if (spoilerBlock()) return; driverCard(+el.dataset.id); },
+  ownerCard(el) { if (spoilerBlock()) return; ownerCard(el.dataset.id, el.dataset.name); },
+  revealResults() {
+    const r = spoilerGate(); if (!r) return;
+    try { localStorage.setItem('f1_rev_' + S.season.id, String(r.id)); } catch (e) {}
+    closeDialog(); render().then(() => { S.leaderChecked = false; checkLeader(); });
+  },
   flipCard(el) { el.classList.toggle('flipped'); },
   closeCard() { closeDialog(); },
   chartNudge(el) { const c = S.chart, d = +el.dataset.d, n = c.rounds.length; c.sel = c.sel === null || c.sel === undefined ? (d < 0 ? n - 1 : 0) : Math.max(0, Math.min(n - 1, c.sel + d)); paintChartSel(); },
@@ -1632,7 +1670,7 @@ const act = {
   apToggle(el) {
     const o = S.apOwner, r = +el.dataset.row, need = S.season.picks_per_owner;
     if (o.sel.includes(r)) o.sel = o.sel.filter(x => x !== r); else if (o.sel.length < need) o.sel = [...o.sel, r]; else flash(`Only ${need} picks. Tap one to remove it first.`, 'err');
-    apDialog();
+    apPaint();
   },
   async apSave() {
     const o = S.apOwner; await run(() => S.sb.rpc('admin_set_picks', { p_race_id: S.apCache.raceId, p_owner: o.id, p_rows: [...o.sel].sort((a, b) => a - b) }), `Picks saved for ${o.name}.`);
@@ -1826,7 +1864,7 @@ const forms = {
   },
   async profile(f) {
     const d = new FormData(f);
-    const r = await run(() => S.sb.from('profiles').update({ display_name: d.get('name').trim(), timezone: d.get('tz'), notify_email: d.has('email'), notify_results: d.has('results') }).eq('user_id', S.me.user_id), 'Saved.');
+    const r = await run(() => S.sb.from('profiles').update({ display_name: d.get('name').trim(), timezone: d.get('tz'), notify_email: d.has('email'), notify_results: d.has('results'), spoiler_guard: d.has('spoiler') }).eq('user_id', S.me.user_id), 'Saved.');
     if (r) await loadMe(); render();
   },
   async remind(f) {
