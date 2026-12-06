@@ -2,7 +2,7 @@
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
 const VERSION = '0.13.0';
-const COPYRIGHT = '© 2026 Ethan. All rights reserved.';   // edit the name here if you like
+const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
