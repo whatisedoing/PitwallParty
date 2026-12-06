@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.18.0';
+const VERSION = '0.19.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -316,6 +316,7 @@ function remindCard(m) {
 }
 async function homeView() {
   const s = S.season;
+  if (!S.guideChecked) { S.guideChecked = true; if (guideDue()) setTimeout(() => openGuide(0), 700); }
   if (!s) return `<div class="card plain"><div class="h2">No season yet</div><div class="muted">${can('settings') ? 'Open Admin, then Season, to create the first season.' : 'The admin has not set up a season yet.'}</div>${can('settings') ? '<a class="btn" href="#/admin/season">Set up a season</a>' : ''}</div>`;
   const [tot, rp, so] = await Promise.all([
     S.sb.from('v_owner_season_totals').select('*').eq('season_id', s.id).order('earned', { ascending: false }).order('display_name'),
@@ -515,7 +516,7 @@ function installCard() {
 }
 function profileView() {
   const m = S.me;
-  return `${installCard()}<div class="card plain"><div class="h2">Your profile</div>
+  return `${installCard()}<div class="card plain" style="gap:6px"><div class="h2">New here?</div><div class="small muted">A 30-second tour of how the league works.</div><button class="btn small ghost" data-act="guidePreview" style="align-self:flex-start">Take the tour</button></div><div class="card plain"><div class="h2">Your profile</div>
     <form data-form="profile" style="display:flex;flex-direction:column;gap:12px">
       <div class="field"><label for="p-name">Display name</label><input class="inp" id="p-name" name="name" value="${esc(m.display_name)}" required></div>
       <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
@@ -611,6 +612,7 @@ async function alertsAdmin() {
   if (!can('settings')) return `<div class="card plain"><div class="muted">You need the settings permission to manage reminders.</div></div>`;
   const [a, q, an] = await Promise.all([S.sb.rpc('get_notify_admin'), S.sb.from('notification_queue').select('id,channel,kind,status,error,title,created_at,profiles(display_name)').order('id', { ascending: false }).limit(25), S.sb.from('announcements').select('id,title,body,created_at,push_count,email_count,nobody_count').order('id', { ascending: false }).limit(5)]);
   if (a.error) return `<div class="card plain"><div class="h2">Reminders</div><div class="msg err">${esc(a.error.message)}</div><div class="small muted">If this says a function does not exist, the v0.8 database step has not been run yet.</div></div>`;
+  S.guideCard = `<div class="card plain" style="gap:6px"><div class="h2">First-run guide</div><div class="small muted">New members see this short tour the first time they open the app. Preview it exactly as they will (nothing is saved).</div><button class="btn small" data-act="guidePreview" style="align-self:flex-start">Preview the guide</button></div>`;
   const c = a.data, hrs = new Set(c.remind_hours || []), url = c.app_url || (location.origin + location.pathname.replace(/index\.html$/, ''));
   const stPill = st => st === 'sent' ? '<span class="pill green">SENT</span>' : st === 'failed' ? '<span class="pill" style="color:var(--danger)">FAILED</span>' : st === 'skipped' ? '<span class="pill grey">SKIPPED</span>' : '<span class="pill grey">WAITING</span>';
   const lbl = hrsLabel;
@@ -641,7 +643,7 @@ async function alertsAdmin() {
       <div class="muted small">Owners see this for 5 seconds when they open the app and someone new has taken the lead. Try it here, on your screen only.</div>
       <div class="field"><label for="lb-n">Name to show</label><input class="inp" id="lb-n" value="${esc(lead)}" maxlength="40"></div>
       <div class="rowbtns"><button class="btn small ghost" data-act="testLeader">Preview the banner</button></div></div>`;
-  return `${annCard}<div class="card plain"><div class="h2">Pick reminders</div>
+  return `${annCard}${S.guideCard}<div class="card plain"><div class="h2">Pick reminders</div>
     <div class="muted small">Every 5 minutes the app checks each open race. Owners who haven't made all their picks get a reminder at each time below. If a time has already passed when the sheet opens, they get just the closest one. Owners can choose their own times in Profile &amp; settings; these are the default for anyone who hasn't.</div>
     <form data-form="alerts" style="display:flex;flex-direction:column;gap:12px">
       <div class="field"><span class="lbl">Remind them this long before the deadline</span>
@@ -1208,6 +1210,40 @@ async function picksAdmin() {
 /* ---------- money ---------- */
 const todayIn = tz => { const p = tzParts(new Date(), tz); return `${p.year}-${p.month}-${p.day}`; };
 const settleOf = b => Number(b.total_winnings || 0) - Number(b.buy_in || 0) + Number(b.paid_in || 0) - Number(b.paid_out || 0);   // + = the league owes them, - = they owe the league
+const NEXT_LABEL = { undecided: 'Not decided', continuing: 'Playing next season', carry: 'Carrying retainer forward', leaving: 'Not playing next season' };
+/* what happens to one owner's money at settle-up: carry = part of the winnings kept back as next season's retainer */
+function settleDetail(b, status) {
+  const st = settleOf(b), ret = Number(b.retainer || 0);
+  const carry = status === 'carry' ? Math.min(ret, Math.max(0, st)) : 0;
+  return { st, carry, cashOut: st > 0 ? st - carry : 0, cashIn: st < 0 ? -st : 0, retLeft: status === 'carry' ? ret - carry : 0 };
+}
+function statementText(rows, st, year) {
+  const L = [`${year} season settle-up`, ''];
+  rows.forEach(r => { const d = settleDetail(r, st[r.owner_id] || 'undecided');
+    L.push(`${r.display_name}: ${d.cashOut > 0.004 ? 'we pay ' + money(d.cashOut) : d.cashIn > 0.004 ? 'owes ' + money(d.cashIn) : 'all square'}${d.carry > 0.004 ? ` (${money(d.carry)} carried to ${year + 1} retainer)` : ''}${st[r.owner_id] === 'continuing' ? ' [playing next season]' : st[r.owner_id] === 'leaving' ? ' [not playing next season]' : ''}`); });
+  return L.join('\n');
+}
+const GUIDE = [
+  ['Welcome to the league', 'Every race weekend you pick drivers from the list. Your drivers score points from where they finish, and your points decide your share of that weekend\'s prize pot.'],
+  ['Make your picks', 'Open the Picks tab, tap your drivers and save. You can change them as often as you like until the deadline, which is before the first practice session. After that, everyone\'s picks become visible.'],
+  ['Multipliers and bonuses', 'Drivers lower on the list carry bigger multipliers, so a long shot that scores pays more. Get every pick into the points and you earn a bonus.'],
+  ['Standings and money', 'Standings show the league. Race shows how each weekend was scored. Money shows what you\'ve won and what\'s left to settle at the end of the season.'],
+  ['Stay in the loop', 'Turn on push or email under Profile to get pick reminders and results. The ☰ menu has the rules, calendar and your notifications inbox.']
+];
+function openGuide(i = 0, preview = false) {
+  const g = GUIDE[i], last = i === GUIDE.length - 1;
+  dialog(`<div style="display:flex;flex-direction:column;gap:12px"><div class="eyebrow">${preview ? 'PREVIEW · ' : ''}Step ${i + 1} of ${GUIDE.length}</div>
+    <div class="h2">${esc(g[0])}</div><div>${esc(g[1])}</div>
+    <div style="display:flex;gap:8px;justify-content:space-between;align-items:center">
+      <button class="btn small ghost" data-act="guideClose" data-preview="${preview ? 1 : ''}">${last ? 'Close' : 'Skip'}</button>
+      <div style="display:flex;gap:8px">${i > 0 ? `<button class="btn small ghost" data-act="guideGo" data-i="${i - 1}" data-preview="${preview ? 1 : ''}">Back</button>` : ''}
+        <button class="btn small" data-act="${last ? 'guideClose' : 'guideGo'}" data-i="${i + 1}" data-preview="${preview ? 1 : ''}">${last ? 'Got it' : 'Next'}</button></div></div></div>`);
+}
+function guideDue() {
+  if (!S.me || getFlag('guide_seen')) return false;
+  const born = S.me.created_at ? new Date(S.me.created_at).getTime() : 0;
+  return born > Date.now() - 30 * 864e5;   // brand-new accounts only; existing owners can open it from Profile
+}
 async function inboxView() {
   await loadInbox();
   const seen = Number(getFlag('inbox_seen') || 0), top = S.inbox[0]?.id || 0;
@@ -1280,12 +1316,14 @@ async function moneyView() {
   const s = S.season; if (!s) return soon('Money');
   await loadRaces(); { const gate = spoilerGate(); if (gate) return gateView(gate); }
   const admin = can('payments');
-  const [bal, tot, pay] = await Promise.all([
+  const [bal, tot, pay, nxt] = await Promise.all([
     S.sb.from('v_my_balance').select('*').eq('season_id', s.id),
     S.sb.from('v_owner_season_totals').select('owner_id,earned,podium_prize,projected_podium_prize,season_complete,season_rank').eq('season_id', s.id),
-    S.sb.from('payments').select('id,owner_id,kind,amount,paid_on,note,profiles(display_name)').eq('season_id', s.id).order('paid_on', { ascending: false }).order('id', { ascending: false })
+    S.sb.from('payments').select('id,owner_id,kind,amount,paid_on,note,profiles(display_name)').eq('season_id', s.id).order('paid_on', { ascending: false }).order('id', { ascending: false }),
+    S.sb.from('season_owners').select('owner_id,next_status').eq('season_id', s.id)
   ]);
   for (const r of [bal, tot, pay]) if (r.error) throw r.error;
+  const nextOf = Object.fromEntries((nxt.data || []).map(x => [x.owner_id, x.next_status || 'undecided']));
   S.moneyCache = bal.data;
   const n = x => Number(x || 0);
   const mine = bal.data.find(b => b.owner_id === S.me.user_id), mt = tot.data.find(t => t.owner_id === S.me.user_id);
@@ -1306,6 +1344,8 @@ async function moneyView() {
         ${line('Retainer / paid in so far', money(mine.paid_in), retDue > 0.004 ? 'var(--amber)' : 'var(--green)')}
         ${n(mine.paid_out) > 0 ? line('Paid out to you so far', money(mine.paid_out)) : ''}
         ${line(owedBy ? 'Left for you to pay' : owedTo ? 'Left to pay you' : 'Left to settle', money(Math.abs(st)), owedTo ? 'var(--green)' : owedBy ? 'var(--amber)' : null, true)}</div>
+      ${(() => { const ns = nextOf[S.me.user_id]; if (!ns || ns === 'undecided') return ''; const d = settleDetail(mine, ns);
+        return `<div class="msg">${ns === 'carry' ? (d.carry > 0.004 ? `${money(d.carry)} of your winnings is being carried forward as your ${s.year + 1} retainer${d.retLeft > 0.004 ? `, so ${money(d.retLeft)} of it is still due then` : ''}.${d.cashOut > 0.004 ? ` You'll be paid ${money(d.cashOut)}.` : ''}` : `You asked to carry your retainer forward, but there's nothing to carry yet. It stays due for ${s.year + 1}.`) : ns === 'continuing' ? `You're marked as playing in ${s.year + 1}.` : `You're marked as not playing in ${s.year + 1}.`}</div>`; })()}
       <div class="small muted">Everyone plays as if they put in ${money(mine.buy_in)}. Your ${money(mine.retainer)} retainer plus your winnings count toward it: winnings under ${money(n(mine.buy_in) - n(mine.retainer))} are topped up at the end, and anything above is paid out to you.${mt && !done && n(mt.projected_podium_prize) > 0 ? ' * Season prizes are only paid when the season is complete.' : ''}</div></div>`;
   } else me = `<div class="card plain"><div class="h2">Your money</div><div class="muted">You're not in the ${s.year} season, so there's nothing to show.</div></div>`;
   const histRows = pay.data.filter(p => p.owner_id === S.me.user_id);
@@ -1328,6 +1368,18 @@ async function moneyView() {
         ${line('To collect from owners', money(toCollect), toCollect > 0.004 ? 'var(--amber)' : null)}
         ${line('To pay out to owners', money(toPay), toPay > 0.004 ? 'var(--green)' : null)}
         ${line('Cash held in the pool now', money(inPool))}</div></div>
+      ${(() => { S.statementText = statementText(rows, nextOf, s.year); const sums = rows.map(r => settleDetail(r, nextOf[r.owner_id] || 'undecided'));
+        const out = sums.reduce((x, d) => x + d.cashOut, 0), inn = sums.reduce((x, d) => x + d.cashIn, 0), car = sums.reduce((x, d) => x + d.carry, 0), left = sums.reduce((x, d) => x + d.retLeft, 0);
+        const cnt = k => rows.filter(r => (nextOf[r.owner_id] || 'undecided') === k).length;
+        return `<div class="sect"><span class="h2">Settlement statement</span><span class="small muted">${s.year} → ${s.year + 1}</span></div>
+        <div class="card plain"><div class="small muted">Mark what each owner wants for ${s.year + 1}. "Carry" keeps up to ${money(rows[0]?.retainer)} of their winnings back as their next retainer instead of paying it out.</div>
+          <div style="display:flex;flex-direction:column;gap:6px">${line('To pay out now', money(out), out > 0.004 ? 'var(--green)' : null)}${line('To collect now', money(inn), inn > 0.004 ? 'var(--amber)' : null)}${line('Held for ' + (s.year + 1) + ' retainers', money(car))}${left > 0.004 ? line('Retainer still due in ' + (s.year + 1), money(left), 'var(--amber)') : ''}
+            ${line('Playing / carrying / leaving / undecided', `${cnt('continuing')} / ${cnt('carry')} / ${cnt('leaving')} / ${cnt('undecided')}`)}</div>
+          <div class="list">${rows.map((r, i) => { const ns = nextOf[r.owner_id] || 'undecided', d = settleDetail(r, ns);
+            return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div style="min-width:0"><b>${esc(r.display_name)}</b>
+              <div class="small muted">${d.cashOut > 0.004 ? 'Pay ' + money(d.cashOut) : d.cashIn > 0.004 ? 'Collect ' + money(d.cashIn) : 'Square'}${d.carry > 0.004 ? ' · carry ' + money(d.carry) : ''}</div></div>
+              <select class="inp" style="max-width:190px" data-change="nextStatus" data-owner="${r.owner_id}" aria-label="${esc(r.display_name)} next season">${Object.entries(NEXT_LABEL).map(([k, v]) => `<option value="${k}" ${k === ns ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>`; }).join('')}</div>
+          <button class="btn small ghost" data-act="copyStatement" style="align-self:flex-start">Copy statement as text</button></div>`; })()}
       <div class="list">${ownerRows || '<div class="muted" style="padding:8px 4px">No owners in this season.</div>'}</div>
       <div class="sect"><span class="h2">Ledger</span><span class="small muted">${pay.data.length} entries</span></div>
       <div class="list">${pay.data.map((p, i) => payRow(p, i, true)).join('') || '<div class="muted" style="padding:8px 4px">Nothing recorded yet.</div>'}</div>`;
@@ -1677,6 +1729,10 @@ const act = {
   },
   resSess(el) { S.resSession = el.dataset.s; render(); },
   sprintPick(el) { S.sprintSel = +el.dataset.row; const sb = document.getElementById('sprintbox'); if (sb) sb.innerHTML = sprintBoxHtml(); },
+  guideGo(el) { openGuide(+el.dataset.i, !!el.dataset.preview); },
+  guideClose(el) { closeDialog(); if (!el.dataset.preview) setFlag('guide_seen', '1'); },
+  guidePreview() { openGuide(0, true); },
+  async copyStatement() { try { await navigator.clipboard.writeText(S.statementText || ''); flash('Statement copied.'); } catch (e) { flash('Could not copy. Select and copy the text instead.', 'err'); } },
   async savePicks() {
     const r = await run(() => S.sb.rpc('submit_picks', { p_race_id: S.pc.raceId, p_rows: [...S.sel].sort((a, b) => a - b) }), 'Picks saved.');
     const rc = S.races.find(x => x.id === S.pc.raceId);
@@ -2158,6 +2214,7 @@ document.addEventListener('change', e => {
   if (el.dataset.change === 'restorefile') { restoreChosen(el); return; }
   if (el.dataset.change === 'raceselect') { S.raceSel = +el.value; render(); return; }
   if (el.dataset.change === 'raceJump') { if (el.dataset.kind === 'pick') { S.pickRaceId = +el.value; S.pc = null; } else S.raceSel = +el.value; render().then(() => window.scrollTo(0, 0)); return; }
+  if (el.dataset.change === 'nextStatus') { run(() => S.sb.rpc('set_next_status', { p_season_id: S.season.id, p_owner: el.dataset.owner, p_status: el.value })).then(() => render()); return; }
   if (el.dataset.change === 'resrace') { S.resRace = +el.value; render(); return; }
   if (el.dataset.change === 'paysuggest') {
     const f = el.closest('form'), o = f.querySelector('[name=owner]').value, k = f.querySelector('[name=kind]:checked').value; const b = (S.moneyCache || []).find(x => x.owner_id === o);
