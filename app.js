@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.16.0';
+const VERSION = '0.16.3';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -65,6 +65,11 @@ function showLeaderBanner(name, now) {
     el.innerHTML = `<span class="lb-lbl">New league leader</span><span class="lb-name">${esc(name)}</span>`;
     el.addEventListener('click', () => el.classList.remove('in'));
     document.body.appendChild(el);
+    { // shrink the text until label + name fit on one line (never cut or wrap)
+      const avail = el.clientWidth - 32; let fs = parseFloat(getComputedStyle(el).fontSize);
+      const need = () => el.children[0].offsetWidth + el.children[1].scrollWidth + 10;
+      while (need() > avail && fs > 9) { fs -= 1; el.style.fontSize = fs + 'px'; }
+    }
     requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
     setTimeout(() => el.classList.remove('in'), 5000); setTimeout(() => el.remove(), 5700);
   };
@@ -297,6 +302,14 @@ async function homeView() {
   ]);
   for (const r of [tot, rp, so]) if (r.error) throw r.error;
   await loadRaces();
+  const gate = spoilerGate();   // spoiler protection: show standings as they were before the newest race
+  if (gate) {
+    const g0 = {}; rp.data.filter(r => r.round >= gate.round).forEach(r => g0[r.owner_id] = (g0[r.owner_id] || 0) + Number(r.payout));
+    rp.data = rp.data.filter(r => r.round < gate.round);
+    const adj = (tot.data || []).map(t => ({ ...t, earned: Number(t.earned) - (g0[t.owner_id] || 0) })).sort((x, y) => y.earned - x.earned || String(x.display_name).localeCompare(String(y.display_name)));
+    adj.forEach((t, i) => { t.season_rank = i > 0 && adj[i - 1].earned === t.earned ? adj[i - 1].season_rank : i + 1; });
+    tot.data = adj;
+  }
   const next = S.races.find(r => !['final', 'cancelled'].includes(r.status));
   const lastRound = rp.data.reduce((m, r) => Math.max(m, r.round), 0);
   const gains = {}; rp.data.filter(r => r.round === lastRound).forEach(r => gains[r.owner_id] = Number(r.payout));
@@ -315,7 +328,6 @@ async function homeView() {
         ${next.pick_deadline ? `<span class="pill" data-deadline="${esc(next.pick_deadline)}"></span>` : ''}</div>
       <a class="btn" href="#/picks">${open ? 'Edit your picks' : 'Picks open when the driver list is ready'}</a></div>`;
   } else card = `<div class="card plain"><div class="h2">${S.races.length ? 'Season complete' : 'No races yet'}</div><div class="muted">${S.races.length ? 'All races are finished.' : 'The schedule has not been added yet.'}</div></div>`;
-  { const gate = spoilerGate(); if (gate) return gateView(gate) + card; }
   buildChart(tot.data || [], rp.data);
   let notices = '';
   if (anyAdmin()) {
@@ -335,13 +347,13 @@ async function homeView() {
     ? `<div class="card" style="border-top-color:var(--amber)"><div class="eyebrow">Never miss a deadline</div><div>Get a reminder on this device before picks lock.</div>
         <div class="rowbtns"><button class="btn small" data-act="pushOn">Turn on reminders</button><button class="btn small ghost" data-act="nudgeLater">Not now</button></div></div>` : '';
   const live = S.races.filter(r => r.status !== 'cancelled'), sumPct = f => live.filter(f).reduce((a, r) => a + Number(r.pot_pct), 0);
-  const paidP = sumPct(r => r.status === 'final'), restP = sumPct(r => r.status !== 'final');
+  const isPaid = r => r.status === 'final' && !(gate && r.id === gate.id), paidP = sumPct(isPaid), restP = sumPct(r => !isPaid(r));
   const paid = purse * paidP / 100, rest = purse * restP / 100, paidW = paidP + restP > 0 ? Math.round(100 * paidP / (paidP + restP)) : 0;
   const potCard = live.length && purse > 0 ? `<div class="card plain" style="gap:8px"><div class="eyebrow">Race pots${lastRound ? ' · after round ' + lastRound : ''}</div>
       <div class="split" style="align-items:flex-end"><div><div class="mono" style="font-size:24px;font-weight:700;color:var(--green)">${money(paid)}</div><div class="small muted">paid out so far</div></div>
         <div style="text-align:right"><div class="mono" style="font-size:24px;font-weight:700">${money(rest)}</div><div class="small muted">still to be won</div></div></div>
       <div class="meter" aria-hidden="true"><i style="width:${paidW}%"></i></div></div>` : '';
-  return `${nudge}${notices}${card}${potCard}
+  return `${gate ? gateView(gate) : ''}${nudge}${notices}${card}${potCard}
     <div class="sect"><span class="h2">Season standings</span><span class="mono small muted">${lastRound ? '' : 'NO RACES YET'}</span></div>
     <div class="list stand"><div class="tr hdr eyebrow"><span></span><span></span><span class="num">To date</span><span class="num">Last race</span></div>${rows || '<div class="muted" style="padding:12px 4px">No owners in this season yet.</div>'}</div>
     ${S.chart && S.chart.rounds.length ? `<div class="sect"><span class="h2">Race by race</span><span class="mono small muted">CUMULATIVE $ · TAP A RACE</span></div>
@@ -480,7 +492,7 @@ function profileView() {
       <label class="check"><input type="checkbox" name="email" ${m.notify_email ? 'checked' : ''}> Email me reminders and alerts</label>
       <label class="check"><input type="checkbox" name="results" ${m.notify_results ? 'checked' : ''}> Tell me when race results are posted</label>
       <label class="check"><input type="checkbox" name="spoiler" ${m.spoiler_guard ? 'checked' : ''}> Spoiler protection: hide the latest race's results until I tap "Reveal"</label>
-      <div class="small muted" style="margin-top:-4px">Your picks stay visible. If you also tick "Tell me when race results are posted", those messages include your points.</div>
+      <div class="small muted" style="margin-top:-4px">Your picks and earlier races stay visible. The "results posted" alert never includes points.</div>
       <button class="btn" type="submit">Save</button></form></div>
     <div class="card plain"><div class="h2">Reminders &amp; alerts</div>
       <div class="small muted">You get a nudge before picks lock if you haven't made all of them yet. If you tick "Tell me when race results are posted", you also get a short message with your points and standing once the results are in. Email is the first checkbox above. Push pops up on your phone and is set up per device.</div>
@@ -847,7 +859,7 @@ function spoilerGate() {
 }
 function gateView(r) {
   return `<div class="card gate"><div class="eyebrow">Round ${r.round} · ${esc(shortName(r.name))}</div><div class="h2" style="font-size:22px">Race results are in</div>
-    <div class="muted small">Spoiler protection is on, so this race's results, points and standings are hidden. Your picks are still on the Picks tab.</div>
+    <div class="muted small">Spoiler protection is on, so this race's results and points are hidden. Earlier races and your picks are still available.</div>
     <button class="btn" data-act="revealResults">Reveal race results</button><a class="btn ghost" href="#/picks">View my picks</a></div>`;
 }
 async function picksView() {
@@ -1058,7 +1070,7 @@ function apDialog() {
   dialog(`<div style="display:flex;flex-direction:column;gap:10px"><div class="h2">${esc(o.name)} · picks</div>
     <div class="muted small">Tap ${need} rows. Saving replaces this owner's picks for the race.</div>
     <div class="list" style="max-height:52vh;overflow:auto">${c.rows.map((r, i) => { const on = o.sel.includes(r.row_rank);
-      return `<button type="button" class="pr${on ? ' sel' : ''}" data-act="apToggle" data-row="${r.row_rank}" style="grid-template-columns:26px 12px minmax(0,1fr) 42px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
+      return `<button type="button" class="pr${on ? ' sel' : ''}" data-act="apToggle" data-row="${r.row_rank}" style="grid-template-columns:26px 26px minmax(0,1fr) 42px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
         <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>${tface(r.drivers, 26)}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span>
         <span class="n" style="font-weight:700">${Number(r.multiplier).toFixed(1)}</span></button>`; }).join('')}</div>
     <div class="rowbtns"><button class="btn" data-act="apSave" ${o.sel.length === need ? '' : 'disabled'}>Save · ${o.sel.length} / ${need}</button><button class="btn ghost" data-act="closeDlg">Cancel</button></div></div>`);

@@ -297,7 +297,8 @@ dialog:focus,dialog:focus-visible,dialog#dlg:focus,dialog#dlg:focus-visible,.dca
 textarea.inp{resize:vertical;min-height:84px;font-family:inherit}
 
 /* v0.16 */
-.leaderbar{min-height:76px;justify-content:center;text-align:center;flex-wrap:wrap;gap:2px 10px;padding:14px 16px;font-size:clamp(16px,4.7vw,27px)}
-.leaderbar .lb-lbl,.leaderbar .lb-name{white-space:normal;overflow:visible;text-overflow:clip}
+.leaderbar{min-height:76px;flex-direction:row;flex-wrap:nowrap;justify-content:center;text-align:center;gap:10px;padding:14px 16px;font-size:clamp(18px,5.8vw,30px);line-height:1}
+.leaderbar .lb-lbl{flex:none;white-space:nowrap}
+.leaderbar .lb-name{flex:none;white-space:nowrap}
 .card.gate{align-items:stretch;gap:12px;text-align:center}
 .card.gate .btn{width:100%}
