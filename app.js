@@ -1,7 +1,8 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
+const COPYRIGHT = '© 2026 Ethan. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -153,6 +154,7 @@ async function loadMe() {
 async function loadHs() {
   const { data } = await S.sb.from('app_meta').select('value').eq('key', 'headshot_pattern').maybeSingle();
   S.hsPattern = (data?.value || '').trim();
+  setTimeout(warmHeadshots, 1500);
   if (S.me?.is_admin) { const b = await S.sb.from('app_meta').select('value').eq('key', 'last_backup').maybeSingle(); S.lastBackup = b.data?.value || null; }
 }
 async function loadSeason(force) {
@@ -174,12 +176,6 @@ async function loadRaces() {
 }
 
 /* ---------- render ---------- */
-function lockChip() {
-  const r = S.races.find(x => x.status === 'open' && x.sheet_published && x.pick_deadline && new Date(x.pick_deadline) > new Date());
-  if (!r) return '';
-  const soon = new Date(r.pick_deadline) - Date.now() < 36e5 * 3;
-  return `<a class="lockchip${soon ? ' soon' : ''}" href="#/picks" aria-label="Picks lock for ${esc(shortName(r.name))}"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span data-deadline="${esc(r.pick_deadline)}"></span></a>`;
-}
 async function render() {
   const app = $('#app');
   try {
@@ -206,8 +202,7 @@ async function render() {
           <button class="iconbtn" data-act="menu" aria-label="Menu and seasons"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
           <div class="brand"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">F1 League</div>
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
-        <div style="display:flex;align-items:center;gap:2px"><span class="ver">v${VERSION}</span>
-        ${lockChip()}</div></div>
+        <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.6-3.6 3.5-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg></a></div>
       <main>${body}</main>
       <nav class="tabs" aria-label="Main">${tabs.map(([k, l]) => `<a href="#/${k}" class="${S.tab === k ? 'on' : ''}">${svg(k)}${l}</a>`).join('')}</nav>`;
     tick(); initSortables(); if (S.tab === 'profile') initPush();
@@ -232,7 +227,7 @@ function authView(app, mode = 'in') {
       <button class="btn" type="submit">${create ? 'Create account' : 'Sign in'}</button>
     </form>
     ${create ? `<div class="muted small">Use the email address the admin invited. Anyone else will see a "not invited" screen.</div>` : `<a href="#" class="muted small" data-act="forgot">Forgot your password?</a>`}
-    <div class="ver" style="text-align:center">v${VERSION}</div></div>`;
+    <div class="ver" style="text-align:center">${COPYRIGHT}</div></div>`;
   app.dataset.mode = mode;
 }
 function recoveryView(app) {
@@ -246,7 +241,7 @@ function pendingView(app) {
     <div class="card plain"><div class="h2">Not invited yet</div>
     <div class="muted">You're signed in as ${esc(S.session.user.email)}, but this email isn't on the owner list. Ask the admin to invite this address, then reopen the app.</div>
     <button class="btn" data-act="reload">Check again</button><button class="btn ghost" data-act="signout">Sign out</button></div>
-    <div class="ver" style="text-align:center">v${VERSION}</div></div>`;
+    <div class="ver" style="text-align:center">${COPYRIGHT}</div></div>`;
 }
 
 /* ---------- home: next race + standings ---------- */
@@ -364,7 +359,7 @@ function chartHtml() {
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cumulative winnings per owner after each race">${grid}${xl}
 ${order.map(draw).join('')}<g id="pickg">${chartOverlay(c)}</g></svg>
     <div class="nudge" id="chartnudge">${nudgeHtml()}</div>
-    <div class="chips" style="padding:6px 4px 0">${chips}</div><div class="small muted" style="padding:6px 4px 0">Drag or tap the chart to see a race. Tap a name to highlight that line and see what they had.</div><div class="vfoot">F1 League · v${VERSION}</div>`;
+    <div class="chips" style="padding:6px 4px 0">${chips}</div><div class="small muted" style="padding:6px 4px 0">Drag or tap the chart to see a race. Tap a name to highlight that line and see what they had.</div><div class="vfoot">${COPYRIGHT}</div>`;
 }
 function paintChartSel() {
   const g = document.getElementById('pickg'); if (g) g.innerHTML = chartOverlay(S.chart);
@@ -445,7 +440,7 @@ function profileView() {
       <div class="small muted">You get a nudge before picks lock if you haven't made all of them yet. Email is the checkbox above. Push pops up on your phone and is set up per device.</div>
       <div id="pushbox" class="small muted">Checking this device…</div></div>
     <div class="card plain"><div class="muted small">Signed in as ${esc(S.session.user.email)}</div>
-      <button class="btn ghost" data-act="signout">Sign out</button><div class="ver">App version v${VERSION}</div></div>`;
+      <button class="btn ghost" data-act="signout">Sign out</button></div>`;
 }
 
 /* ---------- admin ---------- */
@@ -572,16 +567,17 @@ async function ownersAdmin() {
         ${S.me.is_admin && !me && !ph ? `<button class="btn small ghost" data-act="privileges" data-id="${p.user_id}">Privileges</button>` : ''}
       </div></div>`;
   }).join('');
-  const pend = pending.map(i => `<div class="item"><div class="head"><div><b>${esc(i.display_name)}</b><div class="muted small">${esc(i.email)} · waiting to sign up${i.season_id ? '' : ''}</div></div>
+  const pend = pending.map(i => `<div class="item"><div class="head"><div><b>${esc(i.display_name)}</b><div class="muted small">${esc(i.email)} · on the allow list, not signed up yet</div></div>
       <button class="btn small ghost" data-act="cancelInvite" data-email="${esc(i.email)}">Cancel</button></div></div>`).join('');
-  return `<div class="card plain"><div class="h2">Invite an owner</div>
-      <div class="muted small">Enter their name (exactly as it should appear) and email. Then send them the app link. When they create an account with that email, they're approved automatically.</div>
+  return `<div class="card plain"><div class="h2">Allow an owner to join</div>
+      <div class="muted small"><b>Step 1.</b> Add their name (exactly as it should appear) and email to the allow list. This does not send them anything. When they create an account with that email, they're approved automatically.</div>
       <form data-form="invite" style="display:flex;flex-direction:column;gap:10px">
         <div class="field"><label for="i-name">Name</label><input class="inp" id="i-name" name="name" placeholder="Connor H." required></div>
         <div class="field"><label for="i-email">Email</label><input class="inp" id="i-email" name="email" type="email" required></div>
         ${S.season ? `<label class="check"><input type="checkbox" name="addSeason" checked> Add to the ${S.season.year} season</label>` : ''}
-        <button class="btn" type="submit">Add invite</button></form>
-      <div class="rowbtns"><button class="btn small ghost" data-act="shareLink">Share the app link</button></div></div>
+        <button class="btn" type="submit">Add to allow list</button></form>
+      <div class="sharebox"><div class="muted small"><b>Step 2.</b> Send them the app link and sign-up instructions, by text, email or any app on your phone.</div>
+        <button class="btn sharebtn" data-act="shareLink">Send the app link</button></div></div>
     <div class="card plain"><div class="h2">Placeholder owners</div>
       <div class="muted small">Stand-in owners for testing or for people who haven't signed up yet. Nobody can sign in as one. Later, use <b>Merge into…</b> to move a placeholder's picks and money into the real person's account, or delete it.</div>
       <form data-form="addph" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="ph-n">Name</label><input class="inp" id="ph-n" name="name" placeholder="Aaron Wanamaker" required></div><button class="btn" type="submit">Add</button></form>
@@ -691,12 +687,21 @@ function hsUrl(d) {
 const tface = (d, size = 30) => {
   const u = hsUrl(d), c = teamColor(d?.team);
   if (!u) return tbar(d?.team);
-  return `<span class="face${d.id ? ' tap' : ''}" ${d.id ? `data-act="driverCard" data-id="${d.id}" role="button" tabindex="0" aria-label="${esc(dn(d))}: driver profile"` : ''} style="width:${size}px;height:${size}px;--tc:${c}"><img class="face-img" src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></span>`;
+  return `<span class="face${d.id ? ' tap' : ''}" ${d.id ? `data-act="driverCard" data-id="${d.id}" role="button" tabindex="0" aria-label="${esc(dn(d))}: driver profile"` : ''} style="width:${size}px;height:${size}px;--tc:${c}"><img class="face-img" src="${esc(u)}" alt="" decoding="async" referrerpolicy="no-referrer"></span>`;
 };
-document.addEventListener('error', e => {
-  const t = e.target;
-  if (t && t.tagName === 'IMG' && t.classList.contains('face-img')) { const p = t.parentElement; if (p) p.outerHTML = tbar(null).replace(teamColor(null), p.style.getPropertyValue('--tc') || teamColor(null)); }
-}, true);
+// A photo fades in over the silhouette when it arrives. If it can't be found, the silhouette simply stays.
+document.addEventListener('load', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.classList.contains('face-img') && t.parentElement) t.parentElement.classList.add('on'); }, true);
+document.addEventListener('error', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.classList.contains('face-img') && t.parentElement) t.parentElement.classList.add('bad'); }, true);
+// Quietly fetch every driver's photo once after sign-in, a few at a time, so later screens show them instantly.
+async function warmHeadshots() {
+  if (S.warmed || !S.hsPattern) return; S.warmed = true;
+  try {
+    const { data } = await S.sb.from('drivers').select('id,code,name,team,headshot_url'); if (!data) return;
+    const urls = [...new Set(data.map(hsUrl).filter(Boolean))]; let i = 0;
+    const worker = async () => { while (i < urls.length) { const u = urls[i++]; await new Promise(res => { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.onload = im.onerror = res; im.src = u; setTimeout(res, 20000); }); } };
+    await Promise.all([worker(), worker(), worker()]);
+  } catch (e) { /* photos are optional */ }
+}
 const tbar = t => `<span style="display:block;width:3px;height:26px;border-radius:2px;background:${teamColor(t)};flex:none"></span>`;
 const fmtPts = n => (Math.round(Number(n) * 100) / 100).toString();
 
@@ -1575,7 +1580,8 @@ const act = {
       <button class="dritem" data-act="goRules">League rules</button>
       <button class="dritem" data-act="goProfile">Profile &amp; settings</button>
       <button class="dritem" data-act="signout">Sign out</button>
-      <div class="ver" style="padding:6px 4px 0">App version v${VERSION}</div></aside>`;
+      <div class="ver" style="padding:6px 4px 0">App version v${VERSION}</div>
+      <div class="ver" style="padding:2px 4px 0;font-size:10px">${COPYRIGHT}</div></aside>`;
     dr.hidden = false;
   },
   goProfile() { act.closeMenu(); location.hash = '#/profile'; },
@@ -1746,7 +1752,7 @@ const forms = {
   async invite(f) {
     const d = new FormData(f);
     const r = await run(() => S.sb.rpc('invite_owner', { p_email: d.get('email'), p_name: d.get('name'), p_season_id: d.has('addSeason') && S.season ? S.season.id : null }));
-    if (r) flash(r.data === 'joined' ? 'They already had an account. They are approved now.' : 'Invite saved. Now send them the app link (button below).', 'ok');
+    if (r) flash(r.data === 'joined' ? 'They already had an account. They are approved now.' : 'Added to the allow list. Now tap "Send the app link" below to tell them.', 'ok');
     render();
   },
   async privs(f) {

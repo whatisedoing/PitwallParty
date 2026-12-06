@@ -271,5 +271,18 @@ dialog#dlg.bare::backdrop{background:rgba(8,9,11,.72)}
 .flip3d{height:auto}
 .flip3d .back .dscroll{flex:none;max-height:min(52vh,380px)}
 .lockchip{white-space:nowrap}
-.top .ver{display:none}
 .vfoot{text-align:center;font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--mute);padding:14px 0 4px}
+
+/* v0.13 */
+:root{--sil:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='15' r='7' fill='%23596070'/%3E%3Cpath d='M5 40c0-9.5 6.5-14.5 15-14.5S35 30.5 35 40z' fill='%23596070'/%3E%3C/svg%3E")}
+.face,.dphoto{background:var(--row2) var(--sil) center 70%/78% no-repeat}
+.face .face-img,.dphoto .face-img{opacity:0;transition:opacity .35s ease}
+.face.on .face-img,.dphoto.on .face-img{opacity:1}
+.face.bad .face-img,.dphoto.bad .face-img{display:none}
+dialog,dialog#dlg{outline:none;-webkit-tap-highlight-color:transparent}
+dialog:focus,dialog:focus-visible,dialog#dlg:focus,dialog#dlg:focus-visible,.dcard:focus,.dcard:focus-visible,.flip3d:focus,.flip3d:focus-visible,.fface:focus,.fface:focus-visible{outline:none!important;box-shadow:none}
+.dcard{-webkit-tap-highlight-color:transparent}
+.sharebox{margin-top:14px;padding-top:14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.sharebtn{width:100%;min-height:50px;font-size:16px}
+.top a.iconbtn{display:inline-flex;align-items:center;justify-content:center;color:var(--text);text-decoration:none}
+.face.on,.dphoto.on{background:var(--row2)}

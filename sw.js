@@ -1,11 +1,21 @@
 // Keeps the app installable and quick to open. Always asks the network first, so updates show up right away.
-const CACHE = 'f1league-0.12.0';
+const CACHE = 'f1league-0.13.0';
+const IMG = 'f1league-photos';   // driver photos live here and survive app updates
 self.addEventListener('install', e => { self.skipWaiting(); });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== IMG).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
+  if (req.method === 'GET' && req.destination === 'image' && new URL(req.url).origin !== location.origin) {
+    // Photos from other sites: show the saved copy instantly, and refresh it in the background.
+    e.respondWith(caches.open(IMG).then(async c => {
+      const hit = await c.match(req);
+      const net = fetch(req).then(r => { if (r && (r.ok || r.type === 'opaque')) c.put(req, r.clone()); return r; }).catch(() => hit);
+      return hit || net;
+    }));
+    return;
+  }
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(fetch(req).then(res => {
     const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); return res;

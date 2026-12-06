@@ -1,0 +1,15 @@
+Copyright (c) 2026 Ethan. All rights reserved.
+
+This software, including its source code, design, text, artwork, icons and logos
+(the "Work"), is the property of the copyright holder named above.
+
+No licence is granted to copy, modify, merge, publish, distribute, sublicense,
+sell, host, or create derivative works from the Work, in whole or in part,
+without the copyright holder's prior written permission. Viewing the Work in a
+web browser as an invited user of the F1 Fantasy League is permitted.
+
+The Work is provided "as is", without warranty of any kind.
+
+Formula 1, F1, driver names, team names and related marks belong to their
+respective owners. This project is an unofficial fan-made game and is not
+associated with or endorsed by Formula One, the FIA, or any team or driver.
