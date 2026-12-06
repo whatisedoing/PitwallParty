@@ -302,3 +302,7 @@ textarea.inp{resize:vertical;min-height:84px;font-family:inherit}
 .leaderbar .lb-name{flex:none;white-space:nowrap}
 .card.gate{align-items:stretch;gap:12px;text-align:center}
 .card.gate .btn{width:100%}
+
+/* v0.17 */
+.iconbtn{position:relative}
+.ndot{position:absolute;top:6px;right:6px;width:9px;height:9px;border-radius:50%;background:var(--amber);border:2px solid var(--bg,#1A1C20)}

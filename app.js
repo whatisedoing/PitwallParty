@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.16.3';
+const VERSION = '0.17.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -58,6 +58,26 @@ const can = p => !!S.me && (S.me.is_admin || (S.me.permissions || []).includes(p
 const anyAdmin = () => !!S.me && (S.me.is_admin || (S.me.permissions || []).length > 0);
 
 /* ---------- "new league leader" banner ---------- */
+/* per-account "seen" flags (spoiler reveals, leader banner) and the notification inbox */
+function getFlag(k) {
+  if (S.flagsOk) return (S.flags || {})[k] ?? null;
+  try { return localStorage.getItem('f1_' + k); } catch (e) { return null; }
+}
+async function setFlag(k, v) {
+  v = String(v); (S.flags ||= {})[k] = v;
+  try { localStorage.setItem('f1_' + k, v); } catch (e) {}
+  if (S.flagsOk) { try { await S.sb.from('user_flags').upsert({ owner_id: S.me.user_id, key: k, value: v }); } catch (e) {} }
+}
+async function loadFlags() {
+  const { data, error } = await S.sb.from('user_flags').select('key,value');
+  S.flagsOk = !error; S.flags = {};
+  (data || []).forEach(r => S.flags[r.key] = r.value);
+}
+async function loadInbox() {
+  const { data, error } = await S.sb.from('inbox').select('id,kind,title,body,url,created_at').order('id', { ascending: false }).limit(60);
+  S.inbox = error ? [] : (data || []);
+  const seen = Number(getFlag('inbox_seen') || 0); S.inboxUnread = S.inbox.filter(x => x.id > seen).length;
+}
 function showLeaderBanner(name, now) {
   const go = () => {
     document.getElementById('leaderbar')?.remove();
@@ -84,8 +104,8 @@ async function checkLeader() {
     const { data } = await S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,season_rank').eq('season_id', S.season.id).eq('season_rank', 1);
     if (!data || !data.length || !data.some(r => Number(r.earned) > 0)) return;
     S.leaderGuess = data.map(r => r.display_name).join(' & ');
-    const key = data.map(r => r.owner_id).sort().join(','), k = 'f1_leader_' + S.season.id; let prev = null;
-    try { prev = localStorage.getItem(k); localStorage.setItem(k, key); } catch (e) {}
+    const key = data.map(r => r.owner_id).sort().join(','), k = 'leader_' + S.season.id, prev = getFlag(k);
+    if (prev !== key) await setFlag(k, key);
     if (prev && prev !== key) showLeaderBanner(S.leaderGuess);
   } catch (e) { /* the banner is a nicety; never get in the way */ }
 }
@@ -167,7 +187,7 @@ async function boot() {
 }
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
-  S.tab = ['home', 'picks', 'race', 'money', 'rules', 'calendar', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
+  S.tab = ['home', 'picks', 'race', 'money', 'rules', 'calendar', 'admin', 'profile', 'inbox'].includes(h[0]) ? h[0] : 'home';
   if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts', 'backup'].includes(h[1])) S.adminTab = h[1];
 }
 function paintTime(el) {
@@ -184,6 +204,7 @@ async function loadMe() {
   const { data, error } = await S.sb.from('profiles').select('*').eq('user_id', S.session.user.id).maybeSingle();
   if (error) throw error;
   S.me = data;
+  await loadFlags(); await loadInbox();
   await loadHs();
   try { const r = await S.sb.rpc('get_reminder_defaults'); S.leagueRemind = r.error ? [] : (r.data || []); } catch (e) { S.leagueRemind = []; }
 }
@@ -228,6 +249,7 @@ async function render() {
     else if (S.tab === 'profile') body = profileView();
     else if (S.tab === 'picks') body = await picksView();
     else if (S.tab === 'race') body = await raceView();
+    else if (S.tab === 'inbox') body = await inboxView();
     else if (S.tab === 'rules') body = await rulesView();
     else if (S.tab === 'calendar') body = await calendarView();
     else body = await moneyView();
@@ -235,7 +257,7 @@ async function render() {
     if (anyAdmin()) tabs.push(['admin', 'Admin']);
     app.innerHTML = `
       <div class="top"><div style="display:flex;align-items:center;gap:6px;min-width:0">
-          <button class="iconbtn" data-act="menu" aria-label="Menu and seasons"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+          <button class="iconbtn" data-act="menu" aria-label="Menu and seasons">${S.inboxUnread ? '<i class="ndot"></i>' : ''}<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
           <div class="brand"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">F1 League</div>
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.6-3.6 3.5-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg></a></div>
@@ -353,7 +375,15 @@ async function homeView() {
       <div class="split" style="align-items:flex-end"><div><div class="mono" style="font-size:24px;font-weight:700;color:var(--green)">${money(paid)}</div><div class="small muted">paid out so far</div></div>
         <div style="text-align:right"><div class="mono" style="font-size:24px;font-weight:700">${money(rest)}</div><div class="small muted">still to be won</div></div></div>
       <div class="meter" aria-hidden="true"><i style="width:${paidW}%"></i></div></div>` : '';
-  return `${gate ? gateView(gate) : ''}${nudge}${notices}${card}${potCard}
+  let missed = '';
+  if (!S.me.notify_push && !S.me.notify_email) {
+    await loadInbox(); const seen = Number(getFlag('inbox_seen') || 0), m = S.inbox.filter(x => x.id > seen);
+    if (m.length) missed = `<div class="card" style="border-top-color:var(--amber)"><div class="eyebrow">${m.length === 1 ? 'New notification' : 'Missed notifications'}</div>
+      <div><b>${m.length === 1 ? esc(m[0].title) : 'You have ' + m.length + ' missed notifications'}</b></div>
+      <div class="small muted">Your push and email alerts are off, so they are kept here instead.</div>
+      <div class="rowbtns"><a class="btn small" href="#/inbox">${m.length === 1 ? 'View' : 'View them all'}</a><button class="btn small ghost" data-act="inboxDismiss">Dismiss</button></div></div>`;
+  }
+  return `${gate ? gateView(gate) : ''}${missed}${nudge}${notices}${card}${potCard}
     <div class="sect"><span class="h2">Season standings</span><span class="mono small muted">${lastRound ? '' : 'NO RACES YET'}</span></div>
     <div class="list stand"><div class="tr hdr eyebrow"><span></span><span></span><span class="num">To date</span><span class="num">Last race</span></div>${rows || '<div class="muted" style="padding:12px 4px">No owners in this season yet.</div>'}</div>
     ${S.chart && S.chart.rounds.length ? `<div class="sect"><span class="h2">Race by race</span><span class="mono small muted">CUMULATIVE $ · TAP A RACE</span></div>
@@ -590,7 +620,17 @@ async function alertsAdmin() {
   const anLog = (an.data || []).map(x => `<div class="small" style="padding:6px 0;border-top:1px solid var(--line)"><b>${esc(x.title)}</b> <span class="muted">· ${esc(fmt(x.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>
       <div class="muted">${esc(x.body)}</div><div class="muted mono" style="font-size:11px">${x.push_count} push · ${x.email_count} email${x.nobody_count ? ' · ' + x.nobody_count + ' owner(s) had both off' : ''}</div></div>`).join('');
   const lead = S.leaderGuess || 'Sample Owner';
-  const annCard = `<div class="card plain"><div class="h2">Announcement to all owners</div>
+  await loadRaces();
+  const nr = S.races.find(r => r.status === 'open' && r.pick_deadline && new Date(r.pick_deadline) > new Date());
+  let nudgeCard = '';
+  if (nr) {
+    const ps = await S.sb.from('v_pick_status').select('display_name,complete').eq('race_id', nr.id), miss = (ps.data || []).filter(x => !x.complete).map(x => x.display_name).sort();
+    nudgeCard = `<div class="card plain"><div class="h2">Nudge owners to pick</div>
+      <div class="small muted">${esc(shortName(nr.name))} · picks lock ${esc(fmt(nr.pick_deadline))}. ${miss.length ? `<b>${miss.length} owner(s) still to finish:</b> ${esc(miss.join(', '))}.` : 'Everyone has made their picks.'}</div>
+      <button class="btn" data-act="nudge" data-id="${nr.id}" ${miss.length ? '' : 'disabled'}>Send a reminder to ${miss.length} owner(s)</button>
+      <div class="small muted">Goes by each owner's own push/email settings and always lands in their in-app notifications. Can be sent once every 30 minutes.</div></div>`;
+  }
+  const annCard = nudgeCard + `<div class="card plain"><div class="h2">Announcement to all owners</div>
     <div class="muted small">Sends a message to every owner by whatever they have switched on: push to their phones, email to their address. Owners with both turned off won't receive it.${an.error ? ' <b style="color:var(--amber)">Run the v0.15 database step first.</b>' : ''}</div>
     <form data-form="announce" style="display:flex;flex-direction:column;gap:10px">
       <div class="field"><label for="an-t">Title</label><input class="inp" id="an-t" name="title" maxlength="80" placeholder="e.g. Abu Dhabi results are in" required></div>
@@ -727,7 +767,16 @@ async function scheduleAdmin() {
       <div class="rowbtns"><button class="btn small ghost" data-act="editRace" data-id="${r.id}">Edit</button>
       ${!['final', 'cancelled'].includes(r.status) ? `<button class="btn small danger" data-act="cancelRace" data-id="${r.id}">Cancel race</button>` : ''}
       ${r.status !== 'final' ? `<button class="btn small danger" data-act="delRace" data-id="${r.id}">Delete</button>` : ''}</div></div>`).join('');
-  return `<div class="card plain"><div class="h2">Load the ${s.year} calendar</div>
+  const ap = await S.sb.rpc('autopilot_status'); let apHtml = '';
+  if (!ap.error) {
+    const parts = k => (ap.data?.[k] || '').split('|'), when = t => t ? fmt(t, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    const lines = Object.keys(ap.data || {}).sort().map(k => { const [t, res, rd] = parts(k), m = k.match(/^chk_(calendar|drivers)_(\d+)$/);
+      return m ? `${m[2]} ${m[1] === 'calendar' ? 'race calendar' : 'driver list'}: checked ${esc(when(t))} · <b>${esc(res)}</b>` : k === 'chk_results' ? `Latest race results${rd ? ' (round ' + esc(rd) + ')' : ''}: checked ${esc(when(t))} · <b>${esc(res)}</b>` : ''; }).filter(Boolean);
+    apHtml = `<div class="card plain"><div class="h2">Autopilot status</div>
+      ${lines.length ? lines.map(l => `<div class="small">${l}</div>`).join('') : '<div class="small muted">No checks recorded yet.</div>'}
+      <div class="small muted">It asks the F1 data service once a day whether next season's calendar and driver list are out, and tells the admins by notification the moment they are. After a race it looks for results about every 30 minutes.</div></div>`;
+  } else apHtml = '<div class="card plain small muted">Run the v0.17 database step to see the autopilot status here.</div>';
+  return apHtml + `<div class="card plain"><div class="h2">Load the ${s.year} calendar</div>
       <div class="muted small">Pulls the race dates and Free Practice 1 (FP1) times from the public Jolpica F1 database. Races you already have are left alone. The pick deadline is set to the evening before FP1, in ${esc(tz)}.</div>
       <form data-form="import" style="display:flex;gap:10px;align-items:flex-end">
         <div class="field" style="flex:1"><label for="im-t">Deadline time</label><input class="inp" id="im-t" name="t" type="time" value="21:30"></div>
@@ -854,7 +903,7 @@ function latestEnded() { const e = (S.races || []).filter(raceEnded); return e.l
 function spoilerGate() {
   if (!S.me || !S.me.spoiler_guard || !S.season) return null;
   const r = latestEnded(); if (!r) return null;
-  let seen = null; try { seen = localStorage.getItem('f1_rev_' + S.season.id); } catch (e) {}
+  const seen = getFlag('rev_' + S.season.id);
   return seen === String(r.id) ? null : r;
 }
 function gateView(r) {
@@ -1111,6 +1160,18 @@ async function picksAdmin() {
 /* ---------- money ---------- */
 const todayIn = tz => { const p = tzParts(new Date(), tz); return `${p.year}-${p.month}-${p.day}`; };
 const settleOf = b => Number(b.total_winnings || 0) - Number(b.buy_in || 0) + Number(b.paid_in || 0) - Number(b.paid_out || 0);   // + = the league owes them, - = they owe the league
+async function inboxView() {
+  await loadInbox();
+  const seen = Number(getFlag('inbox_seen') || 0), top = S.inbox[0]?.id || 0;
+  const icon = { results: '🏁', nudge: '⏰', driver_change: '🔁', announcement: '📣', admin: '⚙️' };
+  const items = S.inbox.map(x => `<div class="card plain" style="gap:4px;${x.id > seen ? 'border-top-color:var(--amber)' : ''}">
+      <div class="split" style="align-items:flex-start"><b>${icon[x.kind] || ''} ${esc(x.title)}</b>${x.id > seen ? '<span class="pill">NEW</span>' : ''}</div>
+      ${x.body ? `<div class="muted small">${esc(x.body)}</div>` : ''}
+      <div class="split" style="align-items:center"><span class="mono muted" style="font-size:11px">${esc(fmt(x.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>${x.url ? `<a class="btn small ghost" href="${esc(x.url)}">Open</a>` : ''}</div></div>`).join('');
+  if (top > seen) { setFlag('inbox_seen', top); S.inboxUnread = 0; }
+  return `<div class="sect"><span class="h2">Notifications</span><span class="mono small muted">LAST ${S.inbox.length}</span></div>
+    ${items || '<div class="card plain muted">Nothing yet. Race results, driver changes, reminders to make picks and announcements from the admin collect here, even if push and email are switched off.</div>'}`;
+}
 async function rulesView() {
   const se = S.season;
   if (!se) return `<div class="card plain"><div class="h2">Rules</div><div class="muted">There is no season yet.</div></div>`;
@@ -1454,7 +1515,7 @@ const act = {
   ownerCard(el) { if (spoilerBlock()) return; ownerCard(el.dataset.id, el.dataset.name); },
   revealResults() {
     const r = spoilerGate(); if (!r) return;
-    try { localStorage.setItem('f1_rev_' + S.season.id, String(r.id)); } catch (e) {}
+    setFlag('rev_' + S.season.id, r.id);
     closeDialog(); render().then(() => { S.leaderChecked = false; checkLeader(); });
   },
   flipCard(el) { el.classList.toggle('flipped'); },
@@ -1711,6 +1772,7 @@ const act = {
       <div class="eyebrow" style="padding:4px 4px 2px">Seasons</div>
       ${mine.map(x => `<button class="dritem${x.id === S.season?.id ? ' on' : ''}" data-act="pickSeason" data-id="${x.id}"><span>${x.year} season</span><small>${x.id === S.season?.id ? 'viewing' : ''}</small></button>`).join('') || '<div class="muted small" style="padding:6px 4px">No seasons yet.</div>'}
       <div style="flex:1"></div>
+      <button class="dritem" data-act="goInbox"><span>Notifications</span>${S.inboxUnread ? `<small style="color:var(--amber)">${S.inboxUnread} new</small>` : ''}</button>
       <button class="dritem" data-act="goCalendar">Race calendar</button>
       <button class="dritem" data-act="goRules">League rules</button>
       <button class="dritem" data-act="goProfile">Profile &amp; settings</button>
@@ -1721,6 +1783,13 @@ const act = {
   },
   goProfile() { act.closeMenu(); location.hash = '#/profile'; },
   goRules() { act.closeMenu(); location.hash = '#/rules'; },
+  goInbox() { act.closeMenu(); location.hash = '#/inbox'; },
+  async inboxDismiss() { await setFlag('inbox_seen', S.inbox[0]?.id || 0); S.inboxUnread = 0; render(); },
+  async nudge(el) {
+    if (!confirm('Send a reminder to every owner who has not finished their picks?')) return;
+    const r = await run(() => S.sb.rpc('nudge_unpicked', { p_race_id: +el.dataset.id })); if (!r) return;
+    const x = r.data || {}; flash(`Nudged ${x.owners || 0} owner(s): ${x.push || 0} push, ${x.email || 0} email${x.inapp_only ? ', ' + x.inapp_only + ' in-app only' : ''}.`, 'ok'); render();
+  },
   closeMenu() { const dr = $('#drawer'); dr.hidden = true; dr.innerHTML = ''; },
   async pickSeason(el) {
     act.closeMenu(); const x = S.seasons.find(v => v.id === +el.dataset.id); if (!x) return;
