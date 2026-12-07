@@ -1,5 +1,5 @@
 // Keeps the app installable and quick to open. Always asks the network first, so updates show up right away.
-const CACHE = 'f1league-0.19.0';
+const CACHE = 'f1league-0.20.0';
 const IMG = 'f1league-photos';   // driver photos live here and survive app updates
 self.addEventListener('install', e => { self.skipWaiting(); });
 self.addEventListener('activate', e => {

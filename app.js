@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.19.0';
+const VERSION = '0.20.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -187,8 +187,8 @@ async function boot() {
 }
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
-  S.tab = ['home', 'picks', 'race', 'money', 'rules', 'calendar', 'admin', 'profile', 'inbox'].includes(h[0]) ? h[0] : 'home';
-  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts', 'backup'].includes(h[1])) S.adminTab = h[1];
+  S.tab = ['home', 'picks', 'race', 'money', 'rules', 'calendar', 'admin', 'profile', 'inbox', 'legal', 'recap'].includes(h[0]) ? h[0] : 'home';
+  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts', 'backup', 'leagues'].includes(h[1])) S.adminTab = h[1];
 }
 function paintTime(el) {
   el.textContent = S.timeMode === 'date' ? fmt(el.dataset.dl, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : countdown(el.dataset.dl);
@@ -216,7 +216,14 @@ async function loadHs() {
 }
 async function loadSeason(force) {
   if (S.season && !force) return;
-  const { data, error } = await S.sb.from('seasons').select('*').order('year', { ascending: false });
+  const lg = await S.sb.from('leagues').select('id,name,admin_email').order('id');
+  S.leagues = lg.error ? [] : (lg.data || []);
+  const savedL = Number(localStorage.getItem('leagueId'));
+  S.leagueId = (S.leagues.find(l => l.id === savedL) || S.leagues[0] || {}).id || null;
+  S.league = S.leagues.find(l => l.id === S.leagueId) || null;
+  let sq = S.sb.from('seasons').select('*').order('year', { ascending: false });
+  if (S.leagueId) sq = sq.eq('league_id', S.leagueId);
+  const { data, error } = await sq;
   if (error) throw error;
   S.seasons = data || [];
   const saved = Number(localStorage.getItem('seasonId'));
@@ -250,6 +257,8 @@ async function render() {
     else if (S.tab === 'picks') body = await picksView();
     else if (S.tab === 'race') body = await raceView();
     else if (S.tab === 'inbox') body = await inboxView();
+    else if (S.tab === 'legal') body = legalView();
+    else if (S.tab === 'recap') body = await recapView();
     else if (S.tab === 'rules') body = await rulesView();
     else if (S.tab === 'calendar') body = await calendarView();
     else body = await moneyView();
@@ -316,7 +325,7 @@ function remindCard(m) {
 }
 async function homeView() {
   const s = S.season;
-  if (!S.guideChecked) { S.guideChecked = true; if (guideDue()) setTimeout(() => openGuide(0), 700); }
+  if (!S.guideChecked) { S.guideChecked = true; if (!getFlag('terms_v1')) setTimeout(openTerms, 500); else if (guideDue()) setTimeout(() => openGuide(0), 700); }
   if (!s) return `<div class="card plain"><div class="h2">No season yet</div><div class="muted">${can('settings') ? 'Open Admin, then Season, to create the first season.' : 'The admin has not set up a season yet.'}</div>${can('settings') ? '<a class="btn" href="#/admin/season">Set up a season</a>' : ''}</div>`;
   const [tot, rp, so] = await Promise.all([
     S.sb.from('v_owner_season_totals').select('*').eq('season_id', s.id).order('earned', { ascending: false }).order('display_name'),
@@ -324,6 +333,7 @@ async function homeView() {
     S.sb.from('season_owners').select('owner_id').eq('season_id', s.id)
   ]);
   for (const r of [tot, rp, so]) if (r.error) throw r.error;
+  S.seasonComplete = (tot.data || []).some(t => t.season_complete);
   await loadRaces();
   const gate = spoilerGate();   // spoiler protection: show standings as they were before the newest race
   if (gate) {
@@ -521,6 +531,7 @@ function profileView() {
       <div class="field"><label for="p-name">Display name</label><input class="inp" id="p-name" name="name" value="${esc(m.display_name)}" required></div>
       <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
       <label class="check"><input type="checkbox" name="email" ${m.notify_email ? 'checked' : ''}> Email me reminders and alerts</label>
+      <div class="small muted">By turning on email or push, you're OK with getting reminders, results notices and league announcements from this app. You can switch it off any time here.</div>
       <label class="check"><input type="checkbox" name="results" ${m.notify_results ? 'checked' : ''}> Tell me when race results are posted</label>
       <label class="check"><input type="checkbox" name="spoiler" ${m.spoiler_guard ? 'checked' : ''}> Spoiler protection: hide the latest race's results until I tap "Reveal"</label>
       <div class="small muted" style="margin-top:-4px">Your picks and earlier races stay visible. The "results posted" alert never includes points.</div>
@@ -536,8 +547,8 @@ function profileView() {
 /* ---------- admin ---------- */
 async function adminView() {
   const t = S.adminTab;
-  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']].concat(S.me.is_admin ? [['backup', 'Backup']] : []).map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
-  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : t === 'alerts' ? await alertsAdmin() : t === 'backup' ? await backupAdmin() : await scheduleAdmin();
+  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']].concat(S.me.is_principal ? [['leagues', 'Leagues']] : []).concat(S.me.is_admin ? [['backup', 'Backup']] : []).map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : t === 'alerts' ? await alertsAdmin() : t === 'backup' ? await backupAdmin() : t === 'leagues' ? await leaguesAdmin() : await scheduleAdmin();
   const stale = S.me.is_admin && t !== 'backup' && (!S.lastBackup || (Date.now() - new Date(S.lastBackup)) > 14 * 864e5);
   const nudge = stale ? `<a href="#/admin/backup" class="msg" style="display:block;text-decoration:none;color:var(--text)">${S.lastBackup ? 'No backup for over 2 weeks.' : 'No backup has been downloaded yet.'} <b>Back up now →</b></a>` : '';
   return seg + nudge + body;
@@ -1210,6 +1221,46 @@ async function picksAdmin() {
 /* ---------- money ---------- */
 const todayIn = tz => { const p = tzParts(new Date(), tz); return `${p.year}-${p.month}-${p.day}`; };
 const settleOf = b => Number(b.total_winnings || 0) - Number(b.buy_in || 0) + Number(b.paid_in || 0) - Number(b.paid_out || 0);   // + = the league owes them, - = they owe the league
+
+const LEGAL_UPDATED = 'Dec 6, 2026', LEGAL_EMAIL = 'pitwallparty@gmail.com';
+const LEGAL = [
+  ['Privacy Policy', [
+    ['Who\'s behind this', 'Pitwall is a private fantasy-league app run by Ethan Loewen ("I"). Questions: ' + LEGAL_EMAIL + '.'],
+    ['What I collect', 'Your email, display name and password (the password is stored scrambled by the login service, and I can\'t see it). Your picks, scores and money balances inside leagues you\'re in. Your notification settings and, if you turn on push, a device address so I can send them. Your time zone. Small in-app records, like which notifications you\'ve seen.'],
+    ['What I don\'t collect', 'No card or bank details, no location, no contacts, no ads or tracking profiles.'],
+    ['Why', 'Only to run the app: sign you in, show your leagues, work out scores and send the reminders you ask for.'],
+    ['Who can see it', 'Members of your league see your display name, your picks (once locked) and your scores. League admins also see members\' emails and balances in their league. As principal admin I can open any league to fix problems. Nobody else sees your data, and I never sell it or share it for advertising.'],
+    ['Where it lives', 'Supabase (database and sign-in) and GitHub Pages (the website). Email notifications go out through Google. These companies may store data outside Canada.'],
+    ['Cookies and storage', 'The app keeps a login session and small settings on your device. No ad or analytics cookies.'],
+    ['Keeping and deleting', 'Your data stays while your account is active. Email me any time and I\'ll delete your account and personal details. Your past scores may stay under an anonymous name so everyone else\'s history stays correct.'],
+    ['Your rights', 'You can ask to see, fix or delete your information by emailing ' + LEGAL_EMAIL + '.'],
+    ['Age', 'Pitwall is for adults. People aged 16-17 can take part only with a parent or guardian\'s agreement and supervision (see the Terms). Under 16 isn\'t allowed.'],
+    ['Changes', 'If this changes in a way that matters, I\'ll tell you in the app.']]],
+  ['Terms of Use', [
+    ['Invite-only', 'You\'re here by invitation. Keep your password to yourself; you\'re responsible for what happens on your account.'],
+    ['Who can use it', 'Adults can use Pitwall. If you\'re 16 or 17, you can take part only if a parent or guardian agrees to these terms and the Privacy Policy for you, supervises your use, and is responsible for your account. Minors can\'t pay in, hold or receive money through a league; a parent or guardian handles any entry fee or prize, or the minor plays just for fun. Under 16 can\'t join.'],
+    ['Play fair', 'Don\'t try to break or overload the app, poke at other people\'s data, or use someone else\'s account.'],
+    ['Your stuff', 'You own what you enter (like your picks). You let the app store it and show it to your league.'],
+    ['Ownership', 'The app, its design and code are © Ethan Loewen. All rights reserved. Please don\'t copy, resell or redistribute it without written permission.'],
+    ['As-is', 'The app comes "as is", with no guarantees. Scores come from outside data and can be late or wrong. Your league admin\'s call on corrections is final in that league.'],
+    ['Limits', 'As far as the law allows, I\'m not liable for losses from outages, bugs or data problems.'],
+    ['Ending access', 'I or your league admin can suspend an account that breaks these terms. You can stop using the app any time.'],
+    ['Changes', 'I may update the app and these terms, and I\'ll flag big changes in the app.'],
+    ['Law', 'These terms follow the laws of Manitoba, Canada.']]],
+  ['Pool and money note', [['', 'Pitwall is a scoring and record-keeping tool for private groups of friends. It doesn\'t take, hold or pay out money, and it isn\'t a betting or gambling service. Any entry fees or winnings shown are numbers the league members agreed among themselves, and settling up is up to them. The app can\'t enforce or guarantee payment. Check the rules where you live before running a pool for money.']]],
+  ['Trademark and data notice', [['', 'Pitwall is an independent fan project. It isn\'t affiliated with, endorsed by or connected to Formula 1, the FIA, any team or any driver. F1, FORMULA 1 and related marks belong to Formula One Licensing B.V. Race results come from Jolpica (non-commercial use). The app is free and non-commercial.']]]
+];
+function legalView() {
+  return `<div class="card plain"><div class="h2">Privacy &amp; terms</div><div class="small muted">Last updated ${LEGAL_UPDATED}. Questions: ${LEGAL_EMAIL}</div></div>` +
+    LEGAL.map(([t, items]) => `<details class="card plain rules" style="padding:10px 14px"><summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center"><span class="h2" style="margin:0">${esc(t)}</span><span class="chev muted" aria-hidden="true">▾</span></summary>
+      <div class="rbody">${items.map(([h, p]) => `<p>${h ? `<b>${esc(h)}.</b> ` : ''}${esc(p)}</p>`).join('')}</div></details>`).join('');
+}
+function openTerms() {
+  dialog(`<div style="display:flex;flex-direction:column;gap:12px"><div class="h2">Before you carry on</div>
+    <div>Pitwall is a private, invite-only app. By continuing you agree to the Terms of Use and Privacy Policy. If you're 16 or 17, a parent or guardian must agree for you. The short version: your data is only used to run the league, nobody sells it, and the app only keeps score. It never handles money.</div>
+    <a href="#/legal" data-act="closeDialogOnly" style="color:var(--amber)">Read the full Privacy &amp; terms</a>
+    <button class="btn" data-act="acceptTerms">I agree</button></div>`);
+}
 const NEXT_LABEL = { undecided: 'Not decided', continuing: 'Playing next season', carry: 'Carrying retainer forward', leaving: 'Not playing next season' };
 /* what happens to one owner's money at settle-up: carry = part of the winnings kept back as next season's retainer */
 function settleDetail(b, status) {
@@ -1397,6 +1448,107 @@ function payRow(p, i, admin) {
     <span style="min-width:0"><span class="nm">${admin ? esc(p.profiles?.display_name || '?') + ' · ' : ''}${inn ? 'Paid in' : 'Paid out'}</span><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.paid_on)}${p.note ? ' · ' + esc(p.note) : ''}</div></span>
     <span class="num" style="font-weight:700;color:${inn ? 'var(--text)' : 'var(--green)'}">${inn ? '' : '−'}${money(p.amount)}</span>
     ${admin ? `<button class="btn small ghost" style="min-height:34px;padding:0 10px" data-act="payDel" data-id="${p.id}" aria-label="Delete entry">✕</button>` : ''}</div>`;
+}
+
+
+/* ---------- leagues (principal admin) ---------- */
+async function leaguesAdmin() {
+  if (!S.me.is_principal) return `<div class="card plain"><div class="muted">Only the principal admin manages leagues.</div></div>`;
+  const [lg, mem] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at').order('id'), S.sb.from('league_members').select('league_id,role')]);
+  if (lg.error) return `<div class="card plain"><div class="msg err">${esc(lg.error.message)}</div><div class="small muted">If this mentions a missing table, run the v0.20 migration first.</div></div>`;
+  const cnt = id => (mem.data || []).filter(m => m.league_id === id).length;
+  return `<div class="card plain"><div class="h2">Leagues</div><div class="small muted">Only you can create leagues. The admin you name needs an app account first (ask them to sign up, then approve them). Their league emails will reply to the address you enter.</div>
+    <div class="list">${lg.data.map((l, i) => `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · admin ' + esc(l.admin_email) : ''}</div></div>${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : ''}</div></div>`).join('')}</div></div>
+    <div class="card plain"><div class="h2">Create a league</div>
+      <form data-form="newleague" style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="nl-n">League name</label><input class="inp" id="nl-n" name="name" required maxlength="60"></div>
+        <div class="field"><label for="nl-e">League admin's email</label><input class="inp" id="nl-e" name="email" type="email" inputmode="email" required></div>
+        <button class="btn" type="submit">Create league</button></form></div>
+    <div class="card plain"><div class="small muted">Heads-up: in this first step each league has its own seasons and members, but admin permissions are still shared across the app. Per-league admin powers come next.</div></div>`;
+}
+
+/* ---------- season recap ---------- */
+async function recapView() {
+  const s = S.season; if (!s) return soon('Season recap');
+  await loadRaces();
+  const [tot, rp, osp, dr, bp, bal] = await Promise.all([
+    S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,podium_prize,season_rank,season_complete').eq('season_id', s.id),
+    S.sb.from('v_owner_race_points').select('race_id,round,owner_id,display_name,points,payout').eq('season_id', s.id).eq('race_status', 'final').limit(5000),
+    S.sb.from('v_owner_session_points').select('race_id,owner_id,n_picks,n_scoring,bonus_points').eq('session_type', 'race').limit(5000),
+    S.sb.from('v_recap_drivers').select('code,name,picks,scored,avg_pay').eq('season_id', s.id),
+    S.sb.from('v_recap_best_pick').select('owner_id,code,name,scored').eq('season_id', s.id),
+    S.sb.from('v_my_balance').select('*').eq('season_id', s.id)]);
+  for (const r of [tot, rp, osp, dr, bp]) if (r.error) return `<div class="card plain"><div class="msg err">${esc(r.error.message)}</div><div class="small muted">If this mentions a missing view, run the v0.20 migration.</div></div>`;
+  const rounds = [...new Set(rp.data.map(r => r.round))].sort((x, y) => x - y);
+  if (!rounds.length || !tot.data.length) return `<div class="card plain"><div class="h2">${s.year} season recap</div><div class="muted">The recap fills in once races have been scored.</div></div>`;
+  const nm = Object.fromEntries(tot.data.map(t => [t.owner_id, t.display_name])), owners = tot.data.map(t => t.owner_id);
+  const raceName = Object.fromEntries(S.races.map(r => [r.round, shortName(r.name)])), raceOfId = Object.fromEntries(S.races.map(r => [r.id, r.round]));
+  const ord = i => i + (['th', 'st', 'nd', 'rd'][(i % 100 >> 3 ^ 1 && i % 10 < 4) ? i % 10 : 0]);
+  const pay = {}, pts = {}; owners.forEach(o => { pay[o] = {}; pts[o] = {}; });
+  rp.data.forEach(r => { if (pay[r.owner_id]) { pay[r.owner_id][r.round] = Number(r.payout); pts[r.owner_id][r.round] = Number(r.points); } });
+  const cum = {}, rank = {}; owners.forEach(o => cum[o] = []);
+  rounds.forEach((rd, i) => owners.forEach(o => cum[o].push((i ? cum[o][i - 1] : 0) + (pay[o][rd] || 0))));
+  owners.forEach(o => rank[o] = []);
+  rounds.forEach((rd, i) => { const sorted = [...owners].sort((x, y) => cum[y][i] - cum[x][i]); sorted.forEach((o, k) => rank[o].push(k + 1)); });
+  const leaderAt = i => owners.find(o => rank[o][i] === 1);
+  let leadChanges = 0; for (let i = 1; i < rounds.length; i++) if (leaderAt(i) !== leaderAt(i - 1)) leadChanges++;
+  const champ = [...tot.data].sort((x, y) => (x.season_rank || 99) - (y.season_rank || 99))[0];
+  const ledFor = rounds.filter((_, i) => leaderAt(i) === champ.owner_id).length;
+  const top3 = [...tot.data].sort((x, y) => (x.season_rank || 99) - (y.season_rank || 99)).slice(0, 3);
+  const climb = o => { let best = { d: 0 }; for (let i = 0; i < rounds.length; i++) for (let j = i + 1; j < rounds.length; j++) { const d = rank[o][i] - rank[o][j]; if (d > best.d) best = { d, from: rank[o][i], to: rank[o][j], r1: rounds[i], r2: rounds[j] }; } return best; };
+  const hit = {}, trip = {}; owners.forEach(o => { hit[o] = { p: 0, s: 0 }; trip[o] = 0; });
+  osp.data.forEach(r => { if (!hit[r.owner_id] || !raceOfId[r.race_id]) return; hit[r.owner_id].p += Number(r.n_picks); hit[r.owner_id].s += Number(r.n_scoring); if (Number(r.bonus_points) > 0) trip[r.owner_id]++; });
+  const rate = o => hit[o].p ? hit[o].s / hit[o].p : 0;
+  const maxBy = (arr, f) => arr.reduce((b, x) => (b === null || f(x) > f(b)) ? x : b, null);
+  const wins = {}; owners.forEach(o => wins[o] = 0);
+  rounds.forEach(rd => { const m = Math.max(...owners.map(o => pts[o][rd] || 0)); if (m > 0) owners.forEach(o => { if ((pts[o][rd] || 0) === m) wins[o]++; }); });
+  const tripTop = maxBy(owners, o => trip[o]), winTop = maxBy(owners, o => wins[o]), rateTop = maxBy(owners.filter(o => hit[o].p >= 10), o => rate(o)) || owners[0];
+  const comeback = maxBy(owners, o => climb(o).d);
+  const single = maxBy(rp.data, r => Number(r.payout));
+  const zeros = rounds.map(rd => ({ rd, n: owners.filter(o => (pts[o][rd] || 0) === 0).length })), toughest = maxBy(zeros, z => z.n);
+  const me = S.me.user_id, mine = tot.data.find(t => t.owner_id === me), bestRace = mine ? maxBy(rounds.map(rd => ({ rd, v: pay[me][rd] || 0 })), x => x.v) : null;
+  const mc = mine ? climb(me) : null, mbp = bp.data.find(b => b.owner_id === me), mb = bal.data?.find(b => b.owner_id === me);
+  const dn2 = n => String(n || '').trim().split(/\s+/).slice(-1)[0];
+  const picked = [...dr.data].sort((x, y) => y.picks - x.picks).slice(0, 4), qual = dr.data.filter(d => d.picks >= 8);
+  const paid = [...qual].sort((x, y) => Number(y.avg_pay) - Number(x.avg_pay)).slice(0, 2);
+  const over = [...qual].sort((x, y) => y.picks - x.picks).slice(0, 5).sort((x, y) => Number(x.avg_pay) - Number(y.avg_pay))[0];
+  const chip = t => `<span class="pill grey mono" style="display:inline-block;margin:0 6px 6px 0">${esc(t)}</span>`;
+  const row = (l, v) => `<div class="split" style="align-items:center;gap:10px"><span class="muted" style="font-size:14px">${l}</span><span class="mono" style="font-size:14px;text-align:right">${v}</span></div>`;
+  const stat = (v, l) => `<div style="text-align:center"><div class="big" style="font-size:24px">${v}</div><div class="small muted">${l}</div></div>`;
+  // chart: cumulative $ for top 3 and you
+  const show = [...new Set([...top3.map(t => t.owner_id), me])].filter(o => cum[o]), W = 340, H = 150, mx = Math.max(1, ...show.map(o => cum[o].at(-1)));
+  const X = i => 8 + (W - 16) * (rounds.length > 1 ? i / (rounds.length - 1) : 0), Y = v => H - 10 - (H - 20) * v / mx;
+  const cols = ['var(--amber)', 'var(--green)', '#7aa2d6', '#c9c9d1'];
+  const lines = show.map((o, k) => `<polyline fill="none" stroke="${o === me ? 'var(--text)' : cols[k % cols.length]}" stroke-width="${o === me ? 2.6 : 1.8}" points="${cum[o].map((v, i) => X(i).toFixed(1) + ',' + Y(v).toFixed(1)).join(' ')}"/>`).join('');
+  const legend = show.map((o, k) => `<span class="small" style="color:${o === me ? 'var(--text)' : cols[k % cols.length]}">● ${esc(nm[o])}${o === me ? ' (you)' : ''}</span>`).join(' ');
+  const gaps = [...tot.data].sort((x, y) => Number(y.earned) - Number(x.earned)).map((t, i, arr) => i ? Math.abs(Number(arr[i - 1].earned) - Number(t.earned)) : 99999), closest = Math.min(...gaps.slice(1));
+  const paidOut = tot.data.reduce((x, t) => x + Number(t.earned) + Number(t.podium_prize || 0), 0), st = mb ? settleOf(mb) : 0;
+  return `<div class="card"><div class="eyebrow">${s.year} season recap · ${rounds.length} races${S.seasonComplete ? '' : ' · preview'}</div>
+      <div class="small muted">Champion</div><div class="big" style="font-size:30px">${esc(champ.display_name)}</div>
+      <div class="muted">${money(champ.earned)} earned · led for ${ledFor} race${ledFor === 1 ? '' : 's'}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px">${top3.map((t, i) => stat(esc(t.display_name), ord(i + 1))).join('')}</div></div>
+    ${mine ? `<div class="card plain"><div class="eyebrow">Your season · ${esc(S.me.display_name)}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${stat(ord(mine.season_rank || 0), 'final rank')}${stat('+' + money(mine.earned).replace('$', '$'), 'earned')}${stat(Math.round(rate(me) * 100) + '%', 'picks scored')}</div>
+      <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px">
+        ${bestRace && bestRace.v > 0 ? row('Best race', `${esc(raceName[bestRace.rd] || 'R' + bestRace.rd)} · +${money(bestRace.v)}`) : ''}
+        ${trip[me] > 0 ? row('Triple pick hits', trip[me]) : ''}
+        ${mbp && mbp.scored > 0 ? row('Best pick', `${esc(dn2(mbp.name))} · ${mbp.scored}× scored`) : ''}
+        ${mc && mc.d > 0 ? row('Biggest climb', `${ord(mc.from)} → ${ord(mc.to)} (R${mc.r1}–R${mc.r2})`) : ''}</div></div>` : ''}
+    <div class="card plain"><div class="eyebrow">League awards</div><div style="display:flex;flex-direction:column;gap:6px">
+      ${trip[tripTop] > 0 ? row('⚡ Most triple pick hits', `${esc(nm[tripTop])} · ${trip[tripTop]}`) : ''}
+      ${wins[winTop] > 0 ? row('🏆 Most race wins', `${esc(nm[winTop])} · ${wins[winTop]}`) : ''}
+      ${comeback && climb(comeback).d > 0 ? row('📈 Comeback of the year', `${esc(nm[comeback])} · +${climb(comeback).d} places`) : ''}
+      ${row('🎯 Best pick hit-rate', `${esc(nm[rateTop])} · ${Math.round(rate(rateTop) * 100)}%`)}
+      ${single ? row('🪙 Biggest single payout', `${esc(nm[single.owner_id] || single.display_name)} · ${money(single.payout)} (R${single.round})`) : ''}
+      ${toughest && toughest.n > 0 ? row('🥶 Toughest weekend', `${esc(raceName[toughest.rd] || 'R' + toughest.rd)} · ${toughest.n} zeros`) : ''}</div></div>
+    <div class="card plain"><div class="eyebrow">Season in a line</div><div class="small muted">Cumulative $ by round</div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cumulative earnings by round">${lines}</svg><div style="display:flex;flex-wrap:wrap;gap:10px">${legend}</div>
+      <div class="small muted">Lead changes: ${leadChanges}${isFinite(closest) ? ' · Closest finish: ' + money(closest) : ''}</div></div>
+    <div class="card plain"><div class="eyebrow">Most picked drivers</div><div>${picked.map(d => chip(`${dn2(d.name)} · ${d.picks} picks`)).join('')}</div>
+      <div class="eyebrow" style="margin-top:6px">Drivers that paid off most</div><div>${paid.map(d => chip(`${dn2(d.name)} · ${money(d.avg_pay)} avg`)).join('')}</div>
+      ${over ? `<div class="eyebrow" style="margin-top:6px">Most overrated</div><div>${chip(`${dn2(over.name)} · ${money(over.avg_pay)} avg`)}</div>` : ''}</div>
+    <div class="card plain"><div class="eyebrow">Money</div>${row('Pool paid out', money(paidOut))}${mb ? row('Your settlement', st > 0.004 ? `+${money(st)} to receive` : st < -0.004 ? `${money(-st)} to pay` : 'All square') : ''}
+      <a href="#/money" style="color:var(--amber)">See Money for the full statement</a></div>`;
 }
 
 /* ---------- race breakdown (everyone) ---------- */
@@ -1729,6 +1881,7 @@ const act = {
   },
   resSess(el) { S.resSession = el.dataset.s; render(); },
   sprintPick(el) { S.sprintSel = +el.dataset.row; const sb = document.getElementById('sprintbox'); if (sb) sb.innerHTML = sprintBoxHtml(); },
+  closeDialogOnly() { closeDialog(); },
   guideGo(el) { openGuide(+el.dataset.i, !!el.dataset.preview); },
   guideClose(el) { closeDialog(); if (!el.dataset.preview) setFlag('guide_seen', '1'); },
   guidePreview() { openGuide(0, true); },
@@ -1905,12 +2058,15 @@ const act = {
     }
     dr.innerHTML = `<div class="scrim" data-act="closeMenu"></div><aside role="dialog" aria-label="Menu">
       <div class="brand" style="margin:0 0 10px 4px"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">F1 League</div>
+      ${(S.leagues || []).length > 1 ? `<div class="eyebrow" style="padding:4px 4px 2px">Leagues</div>${S.leagues.map(l => `<button class="dritem${l.id === S.leagueId ? ' on' : ''}" data-act="pickLeague" data-id="${l.id}"><span>${esc(l.name)}</span><small>${l.id === S.leagueId ? 'viewing' : ''}</small></button>`).join('')}` : ''}
       <div class="eyebrow" style="padding:4px 4px 2px">Seasons</div>
       ${mine.map(x => `<button class="dritem${x.id === S.season?.id ? ' on' : ''}" data-act="pickSeason" data-id="${x.id}"><span>${x.year} season</span><small>${x.id === S.season?.id ? 'viewing' : ''}</small></button>`).join('') || '<div class="muted small" style="padding:6px 4px">No seasons yet.</div>'}
       <div style="flex:1"></div>
       <button class="dritem" data-act="goInbox"><span>Notifications</span>${S.inboxUnread ? `<small style="color:var(--amber)">${S.inboxUnread} new</small>` : ''}</button>
       <button class="dritem" data-act="goCalendar">Race calendar</button>
       <button class="dritem" data-act="goRules">League rules</button>
+      ${S.season && (S.seasonComplete || anyAdmin()) ? `<button class="dritem" data-act="goRecap"><span>Season recap</span>${S.seasonComplete ? '' : '<small>preview</small>'}</button>` : ''}
+      <button class="dritem" data-act="goLegal">Privacy &amp; terms</button>
       <button class="dritem" data-act="goProfile">Profile &amp; settings</button>
       <button class="dritem" data-act="signout">Sign out</button>
       <div class="ver" style="padding:6px 4px 0">App version v${VERSION}</div>
@@ -1919,6 +2075,10 @@ const act = {
   },
   goProfile() { act.closeMenu(); location.hash = '#/profile'; },
   goRules() { act.closeMenu(); location.hash = '#/rules'; },
+  goRecap() { act.closeMenu(); location.hash = '#/recap'; },
+  goLegal() { act.closeMenu(); location.hash = '#/legal'; },
+  pickLeague(el) { localStorage.setItem('leagueId', el.dataset.id); localStorage.removeItem('seasonId'); S.season = null; S.seasonsLoaded = false; S.pc = null; S.scoring = null; act.closeMenu(); location.hash = '#/home'; render(); },
+  async acceptTerms() { await setFlag('terms_v1', new Date().toISOString().slice(0, 10)); closeDialog(); if (guideDue()) setTimeout(() => openGuide(0), 300); },
   goInbox() { act.closeMenu(); location.hash = '#/inbox'; },
   async inboxDismiss() { await setFlag('inbox_seen', S.inbox[0]?.id || 0); S.inboxUnread = 0; render(); },
   async nudge(el) {
@@ -2115,7 +2275,7 @@ const forms = {
   },
   async newseason(f) {
     const year = +new FormData(f).get('year');
-    const r = await run(() => S.sb.from('seasons').insert({ year }).select().single(), `${year} season created.`);
+    const r = await run(() => S.sb.from('seasons').insert({ year, league_id: S.leagueId || 1 }).select().single(), `${year} season created.`);
     if (r) { localStorage.setItem('seasonId', r.data.id); S.season = null; S.seasonsLoaded = false; }
     render();
   },
@@ -2153,6 +2313,11 @@ const forms = {
   async addrace(f) {
     const d = new FormData(f); const tz = S.season.timezone; const fp1 = fromLocalInput(d.get('fp1'), tz);
     await run(() => S.sb.from('races').insert({ season_id: S.season.id, round: +d.get('round'), name: d.get('name').trim(), fp1_start: fp1, race_start: fromLocalInput(d.get('race'), tz), pick_deadline: fp1 ? eveningBefore(fp1, tz, '21:30') : null }), 'Race added.'); render();
+  },
+  async newleague(f) {
+    const d = new FormData(f);
+    const r = await run(() => S.sb.rpc('create_league', { p_name: d.get('name'), p_admin_email: d.get('email') }), 'League created.');
+    if (r) { S.seasonsLoaded = false; await loadSeason(true); render(); }
   },
   async sprint(f) {
     const d = new FormData(f), pts = String(d.get('pts') || '').split(/[\s,]+/).filter(Boolean).map(Number);
