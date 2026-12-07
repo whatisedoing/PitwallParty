@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.24.0';
+const VERSION = '0.25.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -217,7 +217,7 @@ async function loadHs() {
 }
 async function loadSeason(force) {
   if (S.season && !force) return;
-  const lg = await S.sb.from('leagues').select('id,name,admin_email').order('id');
+  const lg = await S.sb.from('leagues').select('id,name,admin_email,is_test').order('id');
   S.leagues = lg.error ? [] : (lg.data || []);
   const savedL = Number(localStorage.getItem('leagueId'));
   S.leagueId = (S.leagues.find(l => l.id === savedL) || S.leagues[0] || {}).id || null;
@@ -273,6 +273,7 @@ async function render() {
           <div class="brand"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">${esc((S.leagues || []).length > 1 && S.league ? S.league.name : 'F1 League')}</div>
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.6-3.6 3.5-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg></a></div>
+      ${S.league?.is_test ? '<div style="background:var(--amber);color:#111;text-align:center;font-weight:700;font-size:13px;padding:6px 10px">PRACTICE LEAGUE · nothing here is real. No emails or notifications are sent.</div>' : ''}
       <main>${body}</main>
       <nav class="tabs" aria-label="Main">${tabs.map(([k, l]) => `<a href="#/${k}" class="${S.tab === k ? 'on' : ''}">${svg(k)}${l}</a>`).join('')}</nav>`;
     tick(); initSortables(); if (S.tab === 'profile') initPush();
@@ -1459,12 +1460,19 @@ function payRow(p, i, admin) {
 /* ---------- leagues (principal admin) ---------- */
 async function leaguesAdmin() {
   if (!S.me.is_principal) return `<div class="card plain"><div class="muted">Only the principal admin manages leagues.</div></div>`;
-  const [lg, mem, pf] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at').order('id'), S.sb.from('league_members').select('league_id,user_id,role'), S.sb.from('profiles').select('user_id,display_name').eq('approved', true).order('display_name')]);
+  const [lg, mem, pf] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at,is_test').order('id'), S.sb.from('league_members').select('league_id,user_id,role'), S.sb.from('profiles').select('user_id,display_name').eq('approved', true).order('display_name')]);
   if (lg.error) return `<div class="card plain"><div class="msg err">${esc(lg.error.message)}</div><div class="small muted">If this mentions a missing table, run the v0.20 migration first.</div></div>`;
   const cnt = id => (mem.data || []).filter(m => m.league_id === id).length;
-  return `<div class="card plain"><div class="h2">Leagues</div><div class="small muted">Only you can create leagues. If the admin you name doesn't have an account yet, they're invited automatically and become the league's admin when they sign up with that email. Their league emails will reply to that address. After creating the league, tap Open to set up its first season.</div>
+  const tl = lg.data.find(l => l.is_test), ts = tl ? (await S.sb.from('seasons').select('id,year').eq('league_id', tl.id).limit(1)).data?.[0] : null;
+  const practiceCard = `<div class="card plain"><div class="h2">Practice league</div>${tl ? `<div class="small muted">A private copy of a season to rehearse on. Only you can see it. No emails or notifications are sent from it and the real autopilot ignores it. Each tap plays out the next part of the season with random picks and results.</div>
+      <div class="rowbtns" style="flex-wrap:wrap">${tl.id === S.leagueId ? '' : '<button class="btn small" data-act="openLeague" data-id="' + tl.id + '">Open practice league</button>'}
+        <button class="btn small" data-act="practiceStep" data-season="${ts?.id}">Play next step</button>
+        <button class="btn small" data-act="practiceStep" data-season="${ts?.id}" data-whole="1">Play a whole race</button>
+        <button class="btn small ghost" data-act="deletePractice" data-id="${tl.id}">Delete practice league</button></div>` : `<div class="small muted">Make a private copy of ${S.season ? 'the ' + S.season.year + ' season' : 'a season'} (same owners, races and rules, with no picks or results) to rehearse on. Only you can see it. No emails or notifications are sent from it and the real autopilot ignores it.</div>
+      ${S.season ? '<button class="btn" data-act="createPractice">Create practice league</button>' : ''}`}</div>`;
+  return practiceCard + `<div class="card plain"><div class="h2">Leagues</div><div class="small muted">Only you can create leagues. If the admin you name doesn't have an account yet, they're invited automatically and become the league's admin when they sign up with that email. Their league emails will reply to that address. After creating the league, tap Open to set up its first season.</div>
     <div class="list">${lg.data.map((l, i) => { const nmOf = id => (pf.data || []).find(p => p.user_id === id)?.display_name || '?';
-      return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · replies to ' + esc(l.admin_email) : ''}</div></div>${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : `<button class="btn small" data-act="openLeague" data-id="${l.id}">Open</button>`}</div>
+      return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · replies to ' + esc(l.admin_email) : ''}</div></div>${l.is_test ? '<span class="pill grey">PRACTICE</span> ' : ''}${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : `<button class="btn small" data-act="openLeague" data-id="${l.id}">Open</button>`}</div>
       <details style="margin-top:6px"><summary class="small muted" style="cursor:pointer">People in this league</summary>${(mem.data || []).filter(m => m.league_id === l.id).map(m => `<div style="display:flex;align-items:center;gap:6px;justify-content:space-between;padding:4px 0;border-top:1px solid var(--line)"><span>${esc(nmOf(m.user_id))} <span class="pill ${m.role === 'admin' ? '' : 'grey'}">${m.role === 'admin' ? 'ADMIN' : 'MEMBER'}</span></span>
         <span style="display:flex;gap:6px"><button class="btn small ghost" data-act="setLeagueRole" data-league="${l.id}" data-user="${m.user_id}" data-role="${m.role === 'admin' ? 'member' : 'admin'}">${m.role === 'admin' ? 'Make member' : 'Make admin'}</button>${m.user_id === S.me.user_id ? '' : `<button class="btn small ghost" data-act="dropLeagueMember" data-league="${l.id}" data-user="${m.user_id}" aria-label="Remove">✕</button>`}</span></div>`).join('')}</details></div>`; }).join('')}</div></div>
     <div class="card plain"><div class="h2">Add someone to a league</div><div class="small muted">They need an account first. League admins can run that league's races, picks, results and money. Members just play.</div>
@@ -1874,6 +1882,19 @@ const act = {
     await run(() => S.sb.rpc('remove_league_member', { p_league: S.leagueId || 1, p_user: el.dataset.id }), 'Removed.'); render();
   },
   async openLeague(el) { act.pickLeague(el); },
+  async createPractice() {
+    const r = await run(() => S.sb.rpc('create_practice_league', { p_source_season: S.season.id }), 'Practice league created.');
+    if (r) { S.seasonsLoaded = false; await loadSeason(true); render(); }
+  },
+  async practiceStep(el) {
+    const r = await run(() => S.sb.rpc('practice_step', { p_season: +el.dataset.season, p_whole_race: !!el.dataset.whole }));
+    if (r) { const st = r.data || {}; flash(st.done ? 'The practice season is finished.' : (st.steps || []).join(' · ') || 'Done.', 'ok'); S.pc = null; S.scoring = null; render(); }
+  },
+  async deletePractice(el) {
+    if (!confirm('Delete the practice league and everything in it? Your real leagues are not touched.')) return;
+    const r = await run(() => S.sb.rpc('delete_practice_league', { p_league: +el.dataset.id }), 'Practice league deleted.');
+    if (r) { if (S.leagueId === +el.dataset.id) { localStorage.removeItem('leagueId'); localStorage.removeItem('seasonId'); } S.season = null; S.seasonsLoaded = false; await loadSeason(true); location.hash = '#/home'; render(); }
+  },
   async setLeagueRole(el) { await run(() => S.sb.rpc('add_league_member', { p_league: +el.dataset.league, p_user: el.dataset.user, p_role: el.dataset.role }), 'Updated.'); render(); },
   async dropLeagueMember(el) { if (!confirm('Remove this person from the league?')) return; await run(() => S.sb.rpc('remove_league_member', { p_league: +el.dataset.league, p_user: el.dataset.user }), 'Removed.'); render(); },
   async acceptAdminTerms() { await setFlag('admin_terms_v1', new Date().toISOString().slice(0, 10)); closeDialog(); },
