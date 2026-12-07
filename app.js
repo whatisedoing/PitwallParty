@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.20.1';
+const VERSION = '0.20.2';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -1469,13 +1469,14 @@ async function leaguesAdmin() {
 async function recapView() {
   const s = S.season; if (!s) return soon('Season recap');
   await loadRaces();
-  const [tot, rp, osp, dr, bp, bal, td] = await Promise.all([
+  const [tot, rp, osp, dr, bp, bal, fav, td] = await Promise.all([
     S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,podium_prize,season_rank,season_complete').eq('season_id', s.id),
     S.sb.from('v_owner_race_points').select('race_id,round,owner_id,display_name,points,payout').eq('season_id', s.id).eq('race_status', 'final').limit(5000),
     S.sb.from('v_owner_session_points').select('race_id,owner_id,n_picks,n_scoring,bonus_points').eq('session_type', 'race').limit(5000),
     S.sb.from('v_recap_drivers').select('code,name,picks,scored,avg_pay').eq('season_id', s.id),
-    S.sb.from('v_recap_best_pick').select('owner_id,code,name,scored,pts').eq('season_id', s.id),
+    S.sb.from('v_recap_best_single').select('owner_id,round,code,name,finish_position,base_points,multiplier,pts').eq('season_id', s.id),
     S.sb.from('v_my_balance').select('*').eq('season_id', s.id),
+    S.sb.from('v_recap_fav_pick').select('owner_id,code,name,picks,pts').eq('season_id', s.id),
     S.sb.from('v_recap_top_driver').select('round,code,name,pts,owners').eq('season_id', s.id).order('pts', { ascending: false }).limit(1)]);
   for (const r of [tot, rp, osp, dr, bp]) if (r.error) return `<div class="card plain"><div class="msg err">${esc(r.error.message)}</div><div class="small muted">If this mentions a missing view, run the v0.20 migration.</div></div>`;
   const rounds = [...new Set(rp.data.map(r => r.round))].sort((x, y) => x - y);
@@ -1506,7 +1507,7 @@ async function recapView() {
   const single = maxBy(rp.data, r => Number(r.payout));
   const zeros = rounds.map(rd => ({ rd, n: owners.filter(o => (pts[o][rd] || 0) === 0).length })), toughest = maxBy(zeros, z => z.n);
   const me = S.me.user_id, mine = tot.data.find(t => t.owner_id === me), bestRace = mine ? maxBy(rounds.map(rd => ({ rd, v: pay[me][rd] || 0 })), x => x.v) : null;
-  const mc = mine ? climb(me) : null, mbp = bp.data.find(b => b.owner_id === me), mb = bal.data?.find(b => b.owner_id === me);
+  const mc = mine ? climb(me) : null, mbp = bp.data.find(b => b.owner_id === me), mfav = fav.data?.find(b => b.owner_id === me), mb = bal.data?.find(b => b.owner_id === me);
   const dn2 = n => String(n || '').trim().split(/\s+/).slice(-1)[0];
   const picked = [...dr.data].sort((x, y) => y.picks - x.picks).slice(0, 4), qual = dr.data.filter(d => d.picks >= 8);
   const paid = [...qual].sort((x, y) => Number(y.avg_pay) - Number(x.avg_pay)).slice(0, 2);
@@ -1537,7 +1538,8 @@ async function recapView() {
       <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px">
         ${bestRace && bestRace.v > 0 ? row('Best race', `${esc(raceName[bestRace.rd] || 'R' + bestRace.rd)} · <span style="color:var(--green)">+${money(bestRace.v)}</span>`) : ''}
         ${trip[me] > 0 ? row('Triple pick hits', trip[me]) : ''}
-        ${mbp && mbp.scored > 0 ? row('Best pick', `${esc(dn2(mbp.name))} · ${mbp.scored}× · <span style="color:var(--amber)">${fmtPts(mbp.pts)} pts</span>`) : ''}
+        ${mbp && Number(mbp.pts) > 0 ? row('Best pick', `${esc(dn2(mbp.name))} · R${mbp.round} · <span style="color:var(--amber)">${fmtPts(mbp.pts)} pts</span><br><span class="muted">P${mbp.finish_position} for ${fmtPts(mbp.base_points)} base × ${fmtPts(mbp.multiplier)}</span>`) : ''}
+        ${mfav ? row('Favourite pick', `${esc(dn2(mfav.name))} · ${mfav.picks} picks`) : ''}
         ${mc && mc.d > 0 ? row('Biggest climb', `${ord(mc.from)} → ${ord(mc.to)} (R${mc.r1}–R${mc.r2})`) : ''}</div></div>` : ''}
     <div class="card plain" style="border-top:3px solid var(--amber)"><div class="eyebrow">League awards</div><div style="display:flex;flex-direction:column">
       ${trip[tripTop] > 0 ? award('⚡ Most triple pick hits', `${esc(nm[tripTop])} · ${trip[tripTop]}`) : ''}
@@ -1551,8 +1553,8 @@ async function recapView() {
       <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cumulative earnings by round">${lines}</svg><div style="display:flex;flex-wrap:wrap;gap:10px">${legend}</div>
       <div class="small muted">Lead changes: ${leadChanges}${isFinite(closest) ? ' · Closest finish: ' + money(closest) : ''}</div></div>
     <div class="card plain"><div class="eyebrow">Most picked drivers</div><div>${picked.map(d => chip(`${dn2(d.name)} · ${d.picks} picks`)).join('')}</div>
-      <div class="eyebrow" style="margin-top:6px;color:var(--green)">Drivers that paid off most</div><div>${paid.map(d => chip(`${dn2(d.name)} · ${money(d.avg_pay)} avg`)).join('')}</div>
-      ${over ? `<div class="eyebrow" style="margin-top:6px;color:var(--amber)">Most overrated</div><div>${chip(`${dn2(over.name)} · ${money(over.avg_pay)} avg`)}</div>` : ''}</div>
+      <div class="eyebrow" style="margin-top:6px">Drivers that paid off most</div><div>${paid.map(d => chip(`${dn2(d.name)} · ${money(d.avg_pay)} avg`)).join('')}</div>
+      ${over ? `<div class="eyebrow" style="margin-top:6px">Most overrated</div><div>${chip(`${dn2(over.name)} · ${money(over.avg_pay)} avg`)}</div>` : ''}</div>
     ${mb ? `<div class="card" style="border-top:3px solid ${st >= 0 ? 'var(--green)' : 'var(--amber)'}"><div class="eyebrow">Money</div><div class="small muted">Your winnings/owings</div>
       <div class="big" style="font-size:40px;color:${st > 0.004 ? 'var(--green)' : st < -0.004 ? 'var(--amber)' : 'var(--text)'}">${wl}</div>
       <a href="#/money" style="color:var(--amber)">See Money for the full statement</a></div>` : ''}`;
