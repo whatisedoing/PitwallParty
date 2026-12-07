@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.20.0';
+const VERSION = '0.20.1';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -325,7 +325,7 @@ function remindCard(m) {
 }
 async function homeView() {
   const s = S.season;
-  if (!S.guideChecked) { S.guideChecked = true; if (!getFlag('terms_v1')) setTimeout(openTerms, 500); else if (guideDue()) setTimeout(() => openGuide(0), 700); }
+  if (!S.guideChecked) { S.guideChecked = true; if (!getFlag('terms_v1')) setTimeout(() => openTerms(), 500); else if (guideDue()) setTimeout(() => openGuide(0), 700); }
   if (!s) return `<div class="card plain"><div class="h2">No season yet</div><div class="muted">${can('settings') ? 'Open Admin, then Season, to create the first season.' : 'The admin has not set up a season yet.'}</div>${can('settings') ? '<a class="btn" href="#/admin/season">Set up a season</a>' : ''}</div>`;
   const [tot, rp, so] = await Promise.all([
     S.sb.from('v_owner_season_totals').select('*').eq('season_id', s.id).order('earned', { ascending: false }).order('display_name'),
@@ -623,7 +623,7 @@ async function alertsAdmin() {
   if (!can('settings')) return `<div class="card plain"><div class="muted">You need the settings permission to manage reminders.</div></div>`;
   const [a, q, an] = await Promise.all([S.sb.rpc('get_notify_admin'), S.sb.from('notification_queue').select('id,channel,kind,status,error,title,created_at,profiles(display_name)').order('id', { ascending: false }).limit(25), S.sb.from('announcements').select('id,title,body,created_at,push_count,email_count,nobody_count').order('id', { ascending: false }).limit(5)]);
   if (a.error) return `<div class="card plain"><div class="h2">Reminders</div><div class="msg err">${esc(a.error.message)}</div><div class="small muted">If this says a function does not exist, the v0.8 database step has not been run yet.</div></div>`;
-  S.guideCard = `<div class="card plain" style="gap:6px"><div class="h2">First-run guide</div><div class="small muted">New members see this short tour the first time they open the app. Preview it exactly as they will (nothing is saved).</div><button class="btn small" data-act="guidePreview" style="align-self:flex-start">Preview the guide</button></div>`;
+  S.guideCard = `<div class="card plain" style="gap:6px"><div class="h2">Agreement pop-up</div><div class="small muted">The privacy and terms screen everyone sees once. Preview it here (nothing is saved).</div><button class="btn small" data-act="termsPreview" style="align-self:flex-start">Preview the pop-up</button></div><div class="card plain" style="gap:6px"><div class="h2">First-run guide</div><div class="small muted">New members see this short tour the first time they open the app. Preview it exactly as they will (nothing is saved).</div><button class="btn small" data-act="guidePreview" style="align-self:flex-start">Preview the guide</button></div>`;
   const c = a.data, hrs = new Set(c.remind_hours || []), url = c.app_url || (location.origin + location.pathname.replace(/index\.html$/, ''));
   const stPill = st => st === 'sent' ? '<span class="pill green">SENT</span>' : st === 'failed' ? '<span class="pill" style="color:var(--danger)">FAILED</span>' : st === 'skipped' ? '<span class="pill grey">SKIPPED</span>' : '<span class="pill grey">WAITING</span>';
   const lbl = hrsLabel;
@@ -1255,11 +1255,11 @@ function legalView() {
     LEGAL.map(([t, items]) => `<details class="card plain rules" style="padding:10px 14px"><summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center"><span class="h2" style="margin:0">${esc(t)}</span><span class="chev muted" aria-hidden="true">▾</span></summary>
       <div class="rbody">${items.map(([h, p]) => `<p>${h ? `<b>${esc(h)}.</b> ` : ''}${esc(p)}</p>`).join('')}</div></details>`).join('');
 }
-function openTerms() {
+function openTerms(preview) {
   dialog(`<div style="display:flex;flex-direction:column;gap:12px"><div class="h2">Before you carry on</div>
-    <div>Pitwall is a private, invite-only app. By continuing you agree to the Terms of Use and Privacy Policy. If you're 16 or 17, a parent or guardian must agree for you. The short version: your data is only used to run the league, nobody sells it, and the app only keeps score. It never handles money.</div>
-    <a href="#/legal" data-act="closeDialogOnly" style="color:var(--amber)">Read the full Privacy &amp; terms</a>
-    <button class="btn" data-act="acceptTerms">I agree</button></div>`);
+    <div>Pitwall is a private, invite-only app. By continuing you agree to the Terms of Use and Privacy Policy. The short version: your data is only used to run the league, nobody sells it, and the app only keeps score. It never handles money.</div>
+    <a href="#/legal" data-act="closeDialogOnly" style="color:var(--amber)">More details</a>
+    <button class="btn" data-act="acceptTerms" data-preview="${preview ? 1 : ''}">${preview ? 'Close preview' : 'I agree'}</button></div>`);
 }
 const NEXT_LABEL = { undecided: 'Not decided', continuing: 'Playing next season', carry: 'Carrying retainer forward', leaving: 'Not playing next season' };
 /* what happens to one owner's money at settle-up: carry = part of the winnings kept back as next season's retainer */
@@ -1395,6 +1395,7 @@ async function moneyView() {
         ${line('Retainer / paid in so far', money(mine.paid_in), retDue > 0.004 ? 'var(--amber)' : 'var(--green)')}
         ${n(mine.paid_out) > 0 ? line('Paid out to you so far', money(mine.paid_out)) : ''}
         ${line(owedBy ? 'Left for you to pay' : owedTo ? 'Left to pay you' : 'Left to settle', money(Math.abs(st)), owedTo ? 'var(--green)' : owedBy ? 'var(--amber)' : null, true)}</div>
+      <div class="field"><label for="my-next">Your plan for ${s.year + 1}</label><select class="inp" id="my-next" data-change="myNext">${Object.entries(NEXT_LABEL).map(([k, v]) => `<option value="${k}" ${k === (nextOf[S.me.user_id] || 'undecided') ? 'selected' : ''}>${v}</option>`).join('')}</select><div class="small muted">"Carrying retainer forward" keeps up to ${money(mine.retainer)} of your winnings back as next season's retainer.</div></div>
       ${(() => { const ns = nextOf[S.me.user_id]; if (!ns || ns === 'undecided') return ''; const d = settleDetail(mine, ns);
         return `<div class="msg">${ns === 'carry' ? (d.carry > 0.004 ? `${money(d.carry)} of your winnings is being carried forward as your ${s.year + 1} retainer${d.retLeft > 0.004 ? `, so ${money(d.retLeft)} of it is still due then` : ''}.${d.cashOut > 0.004 ? ` You'll be paid ${money(d.cashOut)}.` : ''}` : `You asked to carry your retainer forward, but there's nothing to carry yet. It stays due for ${s.year + 1}.`) : ns === 'continuing' ? `You're marked as playing in ${s.year + 1}.` : `You're marked as not playing in ${s.year + 1}.`}</div>`; })()}
       <div class="small muted">Everyone plays as if they put in ${money(mine.buy_in)}. Your ${money(mine.retainer)} retainer plus your winnings count toward it: winnings under ${money(n(mine.buy_in) - n(mine.retainer))} are topped up at the end, and anything above is paid out to you.${mt && !done && n(mt.projected_podium_prize) > 0 ? ' * Season prizes are only paid when the season is complete.' : ''}</div></div>`;
@@ -1412,6 +1413,7 @@ async function moneyView() {
         <div style="text-align:right;display:flex;flex-direction:column;gap:4px;align-items:flex-end">
           ${st > 0.004 ? `<span class="pill purse">PAY THEM ${money(st)}</span>` : st < -0.004 ? `<span class="pill">THEY OWE ${money(-st)}</span>` : '<span class="pill green">SQUARE</span>'}
           ${ret > 0.004 ? `<span class="pill grey">RETAINER DUE ${money(ret)}</span>` : ''}</div></div>
+      <div style="display:flex;align-items:center;gap:8px;padding:2px 0 6px"><span class="small muted" style="white-space:nowrap">${s.year + 1}:</span><select class="inp" style="flex:1;min-height:38px" data-change="nextStatus" data-owner="${r.owner_id}" aria-label="${esc(r.display_name)} next season">${Object.entries(NEXT_LABEL).map(([k, v]) => `<option value="${k}" ${k === (nextOf[r.owner_id] || 'undecided') ? 'selected' : ''}>${v}</option>`).join('')}</select>${(() => { const d = settleDetail(r, nextOf[r.owner_id] || 'undecided'); return d.carry > 0.004 ? `<span class="pill purse" style="white-space:nowrap">CARRY ${money(d.carry)}</span>` : ''; })()}</div>
       <div class="rowbtns"><button class="btn small ghost" data-act="payAdd" data-owner="${r.owner_id}" data-kind="payment_in">+ Payment in</button><button class="btn small ghost" data-act="payAdd" data-owner="${r.owner_id}" data-kind="payout">+ Payout</button></div></div>`; }).join('');
     adminHtml = `<div class="sect" style="padding-top:14px"><span class="h2">Admin · everyone</span><button class="btn small" data-act="payAdd" data-kind="payment_in">Record payment</button></div>
       <div class="card plain"><div class="eyebrow">If the season ended today</div><div style="display:flex;flex-direction:column;gap:6px">
@@ -1423,13 +1425,9 @@ async function moneyView() {
         const out = sums.reduce((x, d) => x + d.cashOut, 0), inn = sums.reduce((x, d) => x + d.cashIn, 0), car = sums.reduce((x, d) => x + d.carry, 0), left = sums.reduce((x, d) => x + d.retLeft, 0);
         const cnt = k => rows.filter(r => (nextOf[r.owner_id] || 'undecided') === k).length;
         return `<div class="sect"><span class="h2">Settlement statement</span><span class="small muted">${s.year} → ${s.year + 1}</span></div>
-        <div class="card plain"><div class="small muted">Mark what each owner wants for ${s.year + 1}. "Carry" keeps up to ${money(rows[0]?.retainer)} of their winnings back as their next retainer instead of paying it out.</div>
+        <div class="card plain"><div class="small muted">Set each owner's plan for ${s.year + 1} in the list below (owners can also set their own). "Carry" keeps up to ${money(rows[0]?.retainer)} of their winnings back as their next retainer instead of paying it out.</div>
           <div style="display:flex;flex-direction:column;gap:6px">${line('To pay out now', money(out), out > 0.004 ? 'var(--green)' : null)}${line('To collect now', money(inn), inn > 0.004 ? 'var(--amber)' : null)}${line('Held for ' + (s.year + 1) + ' retainers', money(car))}${left > 0.004 ? line('Retainer still due in ' + (s.year + 1), money(left), 'var(--amber)') : ''}
             ${line('Playing / carrying / leaving / undecided', `${cnt('continuing')} / ${cnt('carry')} / ${cnt('leaving')} / ${cnt('undecided')}`)}</div>
-          <div class="list">${rows.map((r, i) => { const ns = nextOf[r.owner_id] || 'undecided', d = settleDetail(r, ns);
-            return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div style="min-width:0"><b>${esc(r.display_name)}</b>
-              <div class="small muted">${d.cashOut > 0.004 ? 'Pay ' + money(d.cashOut) : d.cashIn > 0.004 ? 'Collect ' + money(d.cashIn) : 'Square'}${d.carry > 0.004 ? ' · carry ' + money(d.carry) : ''}</div></div>
-              <select class="inp" style="max-width:190px" data-change="nextStatus" data-owner="${r.owner_id}" aria-label="${esc(r.display_name)} next season">${Object.entries(NEXT_LABEL).map(([k, v]) => `<option value="${k}" ${k === ns ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>`; }).join('')}</div>
           <button class="btn small ghost" data-act="copyStatement" style="align-self:flex-start">Copy statement as text</button></div>`; })()}
       <div class="list">${ownerRows || '<div class="muted" style="padding:8px 4px">No owners in this season.</div>'}</div>
       <div class="sect"><span class="h2">Ledger</span><span class="small muted">${pay.data.length} entries</span></div>
@@ -1471,13 +1469,14 @@ async function leaguesAdmin() {
 async function recapView() {
   const s = S.season; if (!s) return soon('Season recap');
   await loadRaces();
-  const [tot, rp, osp, dr, bp, bal] = await Promise.all([
+  const [tot, rp, osp, dr, bp, bal, td] = await Promise.all([
     S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,podium_prize,season_rank,season_complete').eq('season_id', s.id),
     S.sb.from('v_owner_race_points').select('race_id,round,owner_id,display_name,points,payout').eq('season_id', s.id).eq('race_status', 'final').limit(5000),
     S.sb.from('v_owner_session_points').select('race_id,owner_id,n_picks,n_scoring,bonus_points').eq('session_type', 'race').limit(5000),
     S.sb.from('v_recap_drivers').select('code,name,picks,scored,avg_pay').eq('season_id', s.id),
-    S.sb.from('v_recap_best_pick').select('owner_id,code,name,scored').eq('season_id', s.id),
-    S.sb.from('v_my_balance').select('*').eq('season_id', s.id)]);
+    S.sb.from('v_recap_best_pick').select('owner_id,code,name,scored,pts').eq('season_id', s.id),
+    S.sb.from('v_my_balance').select('*').eq('season_id', s.id),
+    S.sb.from('v_recap_top_driver').select('round,code,name,pts,owners').eq('season_id', s.id).order('pts', { ascending: false }).limit(1)]);
   for (const r of [tot, rp, osp, dr, bp]) if (r.error) return `<div class="card plain"><div class="msg err">${esc(r.error.message)}</div><div class="small muted">If this mentions a missing view, run the v0.20 migration.</div></div>`;
   const rounds = [...new Set(rp.data.map(r => r.round))].sort((x, y) => x - y);
   if (!rounds.length || !tot.data.length) return `<div class="card plain"><div class="h2">${s.year} season recap</div><div class="muted">The recap fills in once races have been scored.</div></div>`;
@@ -1513,7 +1512,7 @@ async function recapView() {
   const paid = [...qual].sort((x, y) => Number(y.avg_pay) - Number(x.avg_pay)).slice(0, 2);
   const over = [...qual].sort((x, y) => y.picks - x.picks).slice(0, 5).sort((x, y) => Number(x.avg_pay) - Number(y.avg_pay))[0];
   const chip = t => `<span class="pill grey mono" style="display:inline-block;margin:0 6px 6px 0">${esc(t)}</span>`;
-  const row = (l, v) => `<div class="split" style="align-items:center;gap:10px"><span class="muted" style="font-size:14px">${l}</span><span class="mono" style="font-size:14px;text-align:right">${v}</span></div>`;
+  const row = (l, v) => `<div class="split" style="align-items:center;gap:10px"><span class="muted" style="font-size:14px;white-space:nowrap">${l}</span><span class="mono" style="font-size:13px;text-align:right">${v}</span></div>`;
   const stat = (v, l) => `<div style="text-align:center"><div class="big" style="font-size:24px">${v}</div><div class="small muted">${l}</div></div>`;
   // chart: cumulative $ for top 3 and you
   const show = [...new Set([...top3.map(t => t.owner_id), me])].filter(o => cum[o]), W = 340, H = 150, mx = Math.max(1, ...show.map(o => cum[o].at(-1)));
@@ -1523,32 +1522,40 @@ async function recapView() {
   const legend = show.map((o, k) => `<span class="small" style="color:${o === me ? 'var(--text)' : cols[k % cols.length]}">● ${esc(nm[o])}${o === me ? ' (you)' : ''}</span>`).join(' ');
   const gaps = [...tot.data].sort((x, y) => Number(y.earned) - Number(x.earned)).map((t, i, arr) => i ? Math.abs(Number(arr[i - 1].earned) - Number(t.earned)) : 99999), closest = Math.min(...gaps.slice(1));
   const paidOut = tot.data.reduce((x, t) => x + Number(t.earned) + Number(t.podium_prize || 0), 0), st = mb ? settleOf(mb) : 0;
-  return `<div class="card"><div class="eyebrow">${s.year} season recap · ${rounds.length} races${S.seasonComplete ? '' : ' · preview'}</div>
-      <div class="small muted">Champion</div><div class="big" style="font-size:30px">${esc(champ.display_name)}</div>
-      <div class="muted">${money(champ.earned)} earned · led for ${ledFor} race${ledFor === 1 ? '' : 's'}</div>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px">${top3.map((t, i) => stat(esc(t.display_name), ord(i + 1))).join('')}</div></div>
-    ${mine ? `<div class="card plain"><div class="eyebrow">Your season · ${esc(S.me.display_name)}</div>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${stat(ord(mine.season_rank || 0), 'final rank')}${stat('+' + money(mine.earned).replace('$', '$'), 'earned')}${stat(Math.round(rate(me) * 100) + '%', 'picks scored')}</div>
+  const short = n => { const p = String(n || '').trim().split(/\s+/); return p.length > 1 ? p[0] + ' ' + p[p.length - 1][0] + '.' : p[0] || ''; };
+  const top = td.data?.[0], medal = ['#d4af37', '#c4c7d0', '#cd7f32'];
+  const award = (name, desc) => `<div style="padding:10px 0;border-top:1px solid var(--line)"><div style="font-size:16px;font-weight:700;text-align:left">${name}</div><div style="text-align:right;font-size:14px;color:var(--amber);margin-top:2px">${desc}</div></div>`;
+  const podium = (t, i) => { const h = [64, 46, 34][i]; return `<div style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;flex:1;min-width:0"><div style="font-weight:700;font-size:${i === 0 ? 16 : 14}px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(short(t.display_name))}</div><div class="mono small" style="color:var(--green)">${money(t.earned)}</div><div style="width:100%;height:${h}px;border-radius:8px 8px 0 0;background:${medal[i]};color:#111;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px">${i + 1}</div></div>`; };
+  const pod = [top3[1], top3[0], top3[2]].map((t, k) => t ? podium(t, [1, 0, 2][k]) : '<div style="flex:1"></div>').join('');
+  const wl = st > 0.004 ? '+' + money(st) : st < -0.004 ? '−' + money(-st) : '$0.00';
+  return `<div class="card" style="border-top:3px solid var(--amber)"><div class="eyebrow">${s.year} season recap · ${rounds.length} races${S.seasonComplete ? '' : ' · preview'}</div>
+      <div class="small muted">Champion</div><div class="big" style="font-size:32px;color:var(--amber)">${esc(short(champ.display_name))}</div>
+      <div class="muted"><span style="color:var(--green)">${money(champ.earned)} earned</span> · led for ${ledFor} race${ledFor === 1 ? '' : 's'}</div>
+      <div style="display:flex;gap:8px;align-items:flex-end;margin-top:8px">${pod}</div></div>
+    ${mine ? `<div class="card plain" style="border-top:3px solid var(--green)"><div class="eyebrow">Your season · ${esc(S.me.display_name)}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${stat(`<span style="color:var(--amber)">${ord(mine.season_rank || 0)}</span>`, 'final rank')}${stat(`<span style="color:var(--green)">+${money(mine.earned)}</span>`, 'earned')}${stat(Math.round(rate(me) * 100) + '%', 'picks scored')}</div>
       <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px">
-        ${bestRace && bestRace.v > 0 ? row('Best race', `${esc(raceName[bestRace.rd] || 'R' + bestRace.rd)} · +${money(bestRace.v)}`) : ''}
+        ${bestRace && bestRace.v > 0 ? row('Best race', `${esc(raceName[bestRace.rd] || 'R' + bestRace.rd)} · <span style="color:var(--green)">+${money(bestRace.v)}</span>`) : ''}
         ${trip[me] > 0 ? row('Triple pick hits', trip[me]) : ''}
-        ${mbp && mbp.scored > 0 ? row('Best pick', `${esc(dn2(mbp.name))} · ${mbp.scored}× scored`) : ''}
+        ${mbp && mbp.scored > 0 ? row('Best pick', `${esc(dn2(mbp.name))} · ${mbp.scored}× · <span style="color:var(--amber)">${fmtPts(mbp.pts)} pts</span>`) : ''}
         ${mc && mc.d > 0 ? row('Biggest climb', `${ord(mc.from)} → ${ord(mc.to)} (R${mc.r1}–R${mc.r2})`) : ''}</div></div>` : ''}
-    <div class="card plain"><div class="eyebrow">League awards</div><div style="display:flex;flex-direction:column;gap:6px">
-      ${trip[tripTop] > 0 ? row('⚡ Most triple pick hits', `${esc(nm[tripTop])} · ${trip[tripTop]}`) : ''}
-      ${wins[winTop] > 0 ? row('🏆 Most race wins', `${esc(nm[winTop])} · ${wins[winTop]}`) : ''}
-      ${comeback && climb(comeback).d > 0 ? row('📈 Comeback of the year', `${esc(nm[comeback])} · +${climb(comeback).d} places`) : ''}
-      ${row('🎯 Best pick hit-rate', `${esc(nm[rateTop])} · ${Math.round(rate(rateTop) * 100)}%`)}
-      ${single ? row('🪙 Biggest single payout', `${esc(nm[single.owner_id] || single.display_name)} · ${money(single.payout)} (R${single.round})`) : ''}
-      ${toughest && toughest.n > 0 ? row('🥶 Toughest weekend', `${esc(raceName[toughest.rd] || 'R' + toughest.rd)} · ${toughest.n} zeros`) : ''}</div></div>
+    <div class="card plain" style="border-top:3px solid var(--amber)"><div class="eyebrow">League awards</div><div style="display:flex;flex-direction:column">
+      ${trip[tripTop] > 0 ? award('⚡ Most triple pick hits', `${esc(nm[tripTop])} · ${trip[tripTop]}`) : ''}
+      ${wins[winTop] > 0 ? award('🏆 Most race wins', `${esc(nm[winTop])} · ${wins[winTop]}`) : ''}
+      ${comeback && climb(comeback).d > 0 ? award('📈 Comeback of the year', `${esc(nm[comeback])} · +${climb(comeback).d} places`) : ''}
+      ${award('🎯 Best pick hit-rate', `${esc(nm[rateTop])} · ${Math.round(rate(rateTop) * 100)}%`)}
+      ${top ? award('⭐ Best pick of the season', `${esc(dn2(top.name))} · ${fmtPts(top.pts)} pts · R${top.round} · picked by ${top.owners} owner${Number(top.owners) === 1 ? '' : 's'}`) : ''}
+      ${single ? award('🪙 Biggest single payout', `${esc(nm[single.owner_id] || single.display_name)} · ${money(single.payout)} (R${single.round})`) : ''}
+      ${toughest && toughest.n > 0 ? award('🥶 Toughest weekend', `${esc(raceName[toughest.rd] || 'R' + toughest.rd)} · ${toughest.n} zeros`) : ''}</div></div>
     <div class="card plain"><div class="eyebrow">Season in a line</div><div class="small muted">Cumulative $ by round</div>
       <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cumulative earnings by round">${lines}</svg><div style="display:flex;flex-wrap:wrap;gap:10px">${legend}</div>
       <div class="small muted">Lead changes: ${leadChanges}${isFinite(closest) ? ' · Closest finish: ' + money(closest) : ''}</div></div>
     <div class="card plain"><div class="eyebrow">Most picked drivers</div><div>${picked.map(d => chip(`${dn2(d.name)} · ${d.picks} picks`)).join('')}</div>
-      <div class="eyebrow" style="margin-top:6px">Drivers that paid off most</div><div>${paid.map(d => chip(`${dn2(d.name)} · ${money(d.avg_pay)} avg`)).join('')}</div>
-      ${over ? `<div class="eyebrow" style="margin-top:6px">Most overrated</div><div>${chip(`${dn2(over.name)} · ${money(over.avg_pay)} avg`)}</div>` : ''}</div>
-    <div class="card plain"><div class="eyebrow">Money</div>${row('Pool paid out', money(paidOut))}${mb ? row('Your settlement', st > 0.004 ? `+${money(st)} to receive` : st < -0.004 ? `${money(-st)} to pay` : 'All square') : ''}
-      <a href="#/money" style="color:var(--amber)">See Money for the full statement</a></div>`;
+      <div class="eyebrow" style="margin-top:6px;color:var(--green)">Drivers that paid off most</div><div>${paid.map(d => chip(`${dn2(d.name)} · ${money(d.avg_pay)} avg`)).join('')}</div>
+      ${over ? `<div class="eyebrow" style="margin-top:6px;color:var(--amber)">Most overrated</div><div>${chip(`${dn2(over.name)} · ${money(over.avg_pay)} avg`)}</div>` : ''}</div>
+    ${mb ? `<div class="card" style="border-top:3px solid ${st >= 0 ? 'var(--green)' : 'var(--amber)'}"><div class="eyebrow">Money</div><div class="small muted">Your winnings/owings</div>
+      <div class="big" style="font-size:40px;color:${st > 0.004 ? 'var(--green)' : st < -0.004 ? 'var(--amber)' : 'var(--text)'}">${wl}</div>
+      <a href="#/money" style="color:var(--amber)">See Money for the full statement</a></div>` : ''}`;
 }
 
 /* ---------- race breakdown (everyone) ---------- */
@@ -2078,7 +2085,8 @@ const act = {
   goRecap() { act.closeMenu(); location.hash = '#/recap'; },
   goLegal() { act.closeMenu(); location.hash = '#/legal'; },
   pickLeague(el) { localStorage.setItem('leagueId', el.dataset.id); localStorage.removeItem('seasonId'); S.season = null; S.seasonsLoaded = false; S.pc = null; S.scoring = null; act.closeMenu(); location.hash = '#/home'; render(); },
-  async acceptTerms() { await setFlag('terms_v1', new Date().toISOString().slice(0, 10)); closeDialog(); if (guideDue()) setTimeout(() => openGuide(0), 300); },
+  termsPreview() { openTerms(true); },
+  async acceptTerms(el) { if (el?.dataset?.preview) { closeDialog(); return; } await setFlag('terms_v1', new Date().toISOString().slice(0, 10)); closeDialog(); if (guideDue()) setTimeout(() => openGuide(0), 300); },
   goInbox() { act.closeMenu(); location.hash = '#/inbox'; },
   async inboxDismiss() { await setFlag('inbox_seen', S.inbox[0]?.id || 0); S.inboxUnread = 0; render(); },
   async nudge(el) {
@@ -2379,6 +2387,7 @@ document.addEventListener('change', e => {
   if (el.dataset.change === 'restorefile') { restoreChosen(el); return; }
   if (el.dataset.change === 'raceselect') { S.raceSel = +el.value; render(); return; }
   if (el.dataset.change === 'raceJump') { if (el.dataset.kind === 'pick') { S.pickRaceId = +el.value; S.pc = null; } else S.raceSel = +el.value; render().then(() => window.scrollTo(0, 0)); return; }
+  if (el.dataset.change === 'myNext') { run(() => S.sb.rpc('set_my_next_status', { p_season_id: S.season.id, p_status: el.value }), 'Saved.').then(() => render()); return; }
   if (el.dataset.change === 'nextStatus') { run(() => S.sb.rpc('set_next_status', { p_season_id: S.season.id, p_owner: el.dataset.owner, p_status: el.value })).then(() => render()); return; }
   if (el.dataset.change === 'resrace') { S.resRace = +el.value; render(); return; }
   if (el.dataset.change === 'paysuggest') {
