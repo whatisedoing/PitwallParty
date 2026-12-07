@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.22.0';
+const VERSION = '0.23.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -255,7 +255,7 @@ async function render() {
     if (!(S.tab === 'admin' && S.adminTab === 'picks')) S.apUnlocked = false;
     let body = '';
     if (S.tab === 'home') body = await homeView();
-    else if (S.tab === 'admin') body = anyAdmin() ? await adminView() : soon('Admin');
+    else if (S.tab === 'admin') { body = anyAdmin() ? await adminView() : soon('Admin'); if (anyAdmin() && !S.me.is_principal && !getFlag('admin_terms_v1') && !S.adminTermsShown) { S.adminTermsShown = true; setTimeout(() => dialog(`<div style="display:flex;flex-direction:column;gap:12px"><div class="h2">League administrator terms</div><div>Running a league means you agree to look after your members' privacy, to keep any money arrangements between your members (the app never handles money), to follow the laws where you live, and that the principal admin can step in to fix problems. 16 and 17 year olds need a parent or guardian's agreement.</div><a href="#/legal" data-act="closeDialogOnly" style="color:var(--amber)">More details</a><button class="btn" data-act="acceptAdminTerms">I agree</button></div>`), 400); } }
     else if (S.tab === 'profile') body = profileView();
     else if (S.tab === 'picks') body = await picksView();
     else if (S.tab === 'race') body = await raceView();
@@ -270,7 +270,7 @@ async function render() {
     app.innerHTML = `
       <div class="top"><div style="display:flex;align-items:center;gap:6px;min-width:0">
           <button class="iconbtn" data-act="menu" aria-label="Menu and seasons">${S.inboxUnread ? '<i class="ndot"></i>' : ''}<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-          <div class="brand"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">F1 League</div>
+          <div class="brand"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">${esc((S.leagues || []).length > 1 && S.league ? S.league.name : 'F1 League')}</div>
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.6-3.6 3.5-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg></a></div>
       <main>${body}</main>
@@ -648,7 +648,7 @@ async function alertsAdmin() {
       <button class="btn" data-act="nudge" data-id="${nr.id}" ${miss.length ? '' : 'disabled'}>Send a reminder to ${miss.length} owner(s)</button>
       <div class="small muted">Goes by each owner's own push/email settings and always lands in their in-app notifications. Can be sent once every 30 minutes.</div></div>`;
   }
-  const annCard = nudgeCard + `<div class="card plain"><div class="h2">Announcement to all owners</div>
+  const annCard = nudgeCard + `<div class="card plain"><div class="h2">Announcement to ${esc(S.league?.name || 'all owners')}</div>
     <div class="muted small">Sends a message to every owner by whatever they have switched on: push to their phones, email to their address. Owners with both turned off won't receive it.${an.error ? ' <b style="color:var(--amber)">Run the v0.15 database step first.</b>' : ''}</div>
     <form data-form="announce" style="display:flex;flex-direction:column;gap:10px">
       <div class="field"><label for="an-t">Title</label><input class="inp" id="an-t" name="title" maxlength="80" placeholder="e.g. Abu Dhabi results are in" required></div>
@@ -659,6 +659,7 @@ async function alertsAdmin() {
       <div class="muted small">Owners see this for 5 seconds when they open the app and someone new has taken the lead. Try it here, on your screen only.</div>
       <div class="field"><label for="lb-n">Name to show</label><input class="inp" id="lb-n" value="${esc(lead)}" maxlength="40"></div>
       <div class="rowbtns"><button class="btn small ghost" data-act="testLeader">Preview the banner</button></div></div>`;
+  if (!(S.me.is_principal || S.me.is_admin)) return `${annCard}${S.guideCard}`;
   return `${annCard}${S.guideCard}<div class="card plain"><div class="h2">Pick reminders</div>
     <div class="muted small">Every 5 minutes the app checks each open race. Owners who haven't made all their picks get a reminder at each time below. If a time has already passed when the sheet opens, they get just the closest one. Owners can choose their own times in Profile &amp; settings; these are the default for anyone who hasn't.</div>
     <form data-form="alerts" style="display:flex;flex-direction:column;gap:12px">
@@ -698,6 +699,7 @@ async function ownersAdmin() {
       <div class="rowbtns">
         ${S.season ? `<button class="btn small ${inSeason.has(p.user_id) ? '' : 'ghost'}" data-act="toggleSeason" data-id="${p.user_id}" data-in="${inSeason.has(p.user_id) ? 1 : 0}">${inSeason.has(p.user_id) ? 'In ' + S.season.year + ' ✓' : 'Add to ' + S.season.year}</button>` : ''}
         <button class="btn small ghost" data-act="renameOwner" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Rename</button>
+        ${me || ph || p.is_principal ? '' : `<button class="btn small ghost" data-act="removeFromLeague" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Remove from league</button>`}
         ${ph ? `<button class="btn small ghost" data-act="mergePh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Merge into…</button><button class="btn small danger" data-act="delPh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Delete</button>` : ''}
         ${me || ph || !(S.me.is_principal || S.me.is_admin) ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
         ${S.me.is_admin && !me && !ph ? `<button class="btn small ghost" data-act="privileges" data-id="${p.user_id}">Privileges</button>` : ''}
@@ -1257,6 +1259,7 @@ const LEGAL = [
     ['Ending access', 'I or your league admin can suspend an account that breaks these terms. You can stop using the app any time.'],
     ['Changes', 'I may update the app and these terms, and I\'ll flag big changes in the app.'],
     ['Law', 'These terms follow the laws of Manitoba, Canada.']]],
+  ['League administrator terms', [['', 'If you run a league you agree to the following. Only invite people you know who have agreed to play, and respect their privacy. Any money in your league is your business: the app only does the maths and never holds, moves or guarantees money. Follow the laws that apply where you and your members live, including laws about pools and gambling. Keep members\' information private and use it only to run the league. If you invite 16 or 17 year olds, make sure a parent or guardian has agreed for them and keep money out of the minor\'s hands. Ethan, as principal admin, can view or change any league to fix problems, enforce these terms or protect users, and can suspend a league that breaks them. Running a league is a privilege by invitation and can be withdrawn.']]],
   ['Pool and money note', [['', 'Pitwall is a scoring and record-keeping tool for private groups of friends. It doesn\'t take, hold or pay out money, and it isn\'t a betting or gambling service. Any entry fees or winnings shown are numbers the league members agreed among themselves, and settling up is up to them. The app can\'t enforce or guarantee payment. Check the rules where you live before running a pool for money.']]],
   ['Trademark and data notice', [['', 'Pitwall is an independent fan project. It isn\'t affiliated with, endorsed by or connected to Formula 1, the FIA, any team or any driver. F1, FORMULA 1 and related marks belong to Formula One Licensing B.V. Race results come from Jolpica (non-commercial use). The app is free and non-commercial.']]]
 ];
@@ -1462,11 +1465,14 @@ function payRow(p, i, admin) {
 /* ---------- leagues (principal admin) ---------- */
 async function leaguesAdmin() {
   if (!S.me.is_principal) return `<div class="card plain"><div class="muted">Only the principal admin manages leagues.</div></div>`;
-  const [lg, mem, pf] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at').order('id'), S.sb.from('league_members').select('league_id,role'), S.sb.from('profiles').select('user_id,display_name').eq('approved', true).order('display_name')]);
+  const [lg, mem, pf] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at').order('id'), S.sb.from('league_members').select('league_id,user_id,role'), S.sb.from('profiles').select('user_id,display_name').eq('approved', true).order('display_name')]);
   if (lg.error) return `<div class="card plain"><div class="msg err">${esc(lg.error.message)}</div><div class="small muted">If this mentions a missing table, run the v0.20 migration first.</div></div>`;
   const cnt = id => (mem.data || []).filter(m => m.league_id === id).length;
-  return `<div class="card plain"><div class="h2">Leagues</div><div class="small muted">Only you can create leagues. The admin you name needs an app account first (ask them to sign up, then approve them). Their league emails will reply to the address you enter.</div>
-    <div class="list">${lg.data.map((l, i) => `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · admin ' + esc(l.admin_email) : ''}</div></div>${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : ''}</div></div>`).join('')}</div></div>
+  return `<div class="card plain"><div class="h2">Leagues</div><div class="small muted">Only you can create leagues. If the admin you name doesn't have an account yet, they're invited automatically and become the league's admin when they sign up with that email. Their league emails will reply to that address. After creating the league, tap Open to set up its first season.</div>
+    <div class="list">${lg.data.map((l, i) => { const nmOf = id => (pf.data || []).find(p => p.user_id === id)?.display_name || '?';
+      return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · replies to ' + esc(l.admin_email) : ''}</div></div>${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : `<button class="btn small" data-act="openLeague" data-id="${l.id}">Open</button>`}</div>
+      <details style="margin-top:6px"><summary class="small muted" style="cursor:pointer">People in this league</summary>${(mem.data || []).filter(m => m.league_id === l.id).map(m => `<div style="display:flex;align-items:center;gap:6px;justify-content:space-between;padding:4px 0;border-top:1px solid var(--line)"><span>${esc(nmOf(m.user_id))} <span class="pill ${m.role === 'admin' ? '' : 'grey'}">${m.role === 'admin' ? 'ADMIN' : 'MEMBER'}</span></span>
+        <span style="display:flex;gap:6px"><button class="btn small ghost" data-act="setLeagueRole" data-league="${l.id}" data-user="${m.user_id}" data-role="${m.role === 'admin' ? 'member' : 'admin'}">${m.role === 'admin' ? 'Make member' : 'Make admin'}</button>${m.user_id === S.me.user_id ? '' : `<button class="btn small ghost" data-act="dropLeagueMember" data-league="${l.id}" data-user="${m.user_id}" aria-label="Remove">✕</button>`}</span></div>`).join('')}</details></div>`; }).join('')}</div></div>
     <div class="card plain"><div class="h2">Add someone to a league</div><div class="small muted">They need an account first. League admins can run that league's races, picks, results and money. Members just play.</div>
       <form data-form="leaguemember" style="display:flex;flex-direction:column;gap:12px">
         <div class="field"><label for="lm-l">League</label><select class="inp" id="lm-l" name="league">${lg.data.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select></div>
@@ -1873,6 +1879,14 @@ const act = {
     if (ok && !confirm('Block this person from the app? Their history stays.')) return;
     await run(() => S.sb.rpc('set_member_approved', { p_user: el.dataset.id, p_approved: !ok, p_league: S.leagueId || 1 }), ok ? 'Blocked.' : 'Approved.'); render();
   },
+  async removeFromLeague(el) {
+    if (!confirm(`Remove ${el.dataset.name} from ${S.league?.name || 'this league'}? Their history stays.`)) return;
+    await run(() => S.sb.rpc('remove_league_member', { p_league: S.leagueId || 1, p_user: el.dataset.id }), 'Removed.'); render();
+  },
+  async openLeague(el) { act.pickLeague(el); },
+  async setLeagueRole(el) { await run(() => S.sb.rpc('add_league_member', { p_league: +el.dataset.league, p_user: el.dataset.user, p_role: el.dataset.role }), 'Updated.'); render(); },
+  async dropLeagueMember(el) { if (!confirm('Remove this person from the league?')) return; await run(() => S.sb.rpc('remove_league_member', { p_league: +el.dataset.league, p_user: el.dataset.user }), 'Removed.'); render(); },
+  async acceptAdminTerms() { await setFlag('admin_terms_v1', new Date().toISOString().slice(0, 10)); closeDialog(); },
   async renameOwner(el) {
     const n = prompt('New display name:', el.dataset.name); if (!n || n === el.dataset.name) return;
     await run(() => S.sb.rpc('rename_owner', { p_user: el.dataset.id, p_name: n }), 'Renamed.'); render();
@@ -2082,7 +2096,7 @@ const act = {
       const ids = new Set((so.data || []).map(x => x.season_id)); const sub = S.seasons.filter(x => ids.has(x.id) || x.id === S.season?.id); if (sub.length) mine = sub;
     }
     dr.innerHTML = `<div class="scrim" data-act="closeMenu"></div><aside role="dialog" aria-label="Menu">
-      <div class="brand" style="margin:0 0 10px 4px"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">F1 League</div>
+      <div class="brand" style="margin:0 0 10px 4px"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">${esc((S.leagues || []).length > 1 && S.league ? S.league.name : 'F1 League')}</div>
       ${(S.leagues || []).length > 1 ? `<div class="eyebrow" style="padding:4px 4px 2px">Leagues</div>${S.leagues.map(l => `<button class="dritem${l.id === S.leagueId ? ' on' : ''}" data-act="pickLeague" data-id="${l.id}"><span>${esc(l.name)}</span><small>${l.id === S.leagueId ? 'viewing' : ''}</small></button>`).join('')}` : ''}
       <div class="eyebrow" style="padding:4px 4px 2px">Seasons</div>
       ${mine.map(x => `<button class="dritem${x.id === S.season?.id ? ' on' : ''}" data-act="pickSeason" data-id="${x.id}"><span>${x.year} season</span><small>${x.id === S.season?.id ? 'viewing' : ''}</small></button>`).join('') || '<div class="muted small" style="padding:6px 4px">No seasons yet.</div>'}
