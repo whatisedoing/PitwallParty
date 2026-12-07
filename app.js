@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.26.0';
+const VERSION = '0.26.1';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -2102,7 +2102,7 @@ const act = {
     await run(() => S.sb.rpc('set_sheet_order', { p_race_id: race.id, p_driver_ids: ids }), 'New order saved.'); S.pcStale = true; render();
   },
   async saveResultOrder() {
-    const codes = [...document.querySelectorAll('#reslist [data-id]')].map(x => x.dataset.id);
+    const codes = [...new Set([...document.querySelectorAll('#reslist [data-id]')].map(x => x.dataset.id))];
     if (!confirm('Save this finishing order? Positions are renumbered from the top of the list.')) return;
     await run(() => S.sb.rpc('set_result_order', { p_race_id: S.resRace, p_codes: codes, p_session: S.resSession === 'sprint' ? 'sprint' : 'race' }), 'Finishing order saved.'); render();
   },
