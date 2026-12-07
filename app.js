@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.20.2';
+const VERSION = '0.21.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -54,8 +54,9 @@ function countdown(iso) {
 
 /* ---------- permissions ---------- */
 const hrsLabel = h => h === 1 ? '1 hour' : h % 24 === 0 ? h / 24 + (h === 24 ? ' day' : ' days') : h + ' hours';
-const can = p => !!S.me && (S.me.is_admin || (S.me.permissions || []).includes(p));
-const anyAdmin = () => !!S.me && (S.me.is_admin || (S.me.permissions || []).length > 0);
+/* admin powers belong to the league you are viewing (the principal admin has them everywhere) */
+const can = p => !!S.me && (S.me.is_principal || (S.lmLoaded ? !!S.lm && (S.lm.role === 'admin' || (S.lm.permissions || []).includes(p)) : (S.me.is_admin || (S.me.permissions || []).includes(p))));
+const anyAdmin = () => !!S.me && (S.me.is_principal || (S.lmLoaded ? !!S.lm && (S.lm.role === 'admin' || (S.lm.permissions || []).length > 0) : (S.me.is_admin || (S.me.permissions || []).length > 0)));
 
 /* ---------- "new league leader" banner ---------- */
 /* per-account "seen" flags (spoiler reveals, leader banner) and the notification inbox */
@@ -221,6 +222,8 @@ async function loadSeason(force) {
   const savedL = Number(localStorage.getItem('leagueId'));
   S.leagueId = (S.leagues.find(l => l.id === savedL) || S.leagues[0] || {}).id || null;
   S.league = S.leagues.find(l => l.id === S.leagueId) || null;
+  { const mm = await S.sb.from('league_members').select('league_id,role,permissions').eq('user_id', S.me.user_id);
+    if (!mm.error) { S.lm = (mm.data || []).find(m => m.league_id === S.leagueId) || null; S.lmLoaded = true; } else { S.lm = null; S.lmLoaded = false; } }
   let sq = S.sb.from('seasons').select('*').order('year', { ascending: false });
   if (S.leagueId) sq = sq.eq('league_id', S.leagueId);
   const { data, error } = await sq;
@@ -1452,17 +1455,23 @@ function payRow(p, i, admin) {
 /* ---------- leagues (principal admin) ---------- */
 async function leaguesAdmin() {
   if (!S.me.is_principal) return `<div class="card plain"><div class="muted">Only the principal admin manages leagues.</div></div>`;
-  const [lg, mem] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at').order('id'), S.sb.from('league_members').select('league_id,role')]);
+  const [lg, mem, pf] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at').order('id'), S.sb.from('league_members').select('league_id,role'), S.sb.from('profiles').select('user_id,display_name').eq('approved', true).order('display_name')]);
   if (lg.error) return `<div class="card plain"><div class="msg err">${esc(lg.error.message)}</div><div class="small muted">If this mentions a missing table, run the v0.20 migration first.</div></div>`;
   const cnt = id => (mem.data || []).filter(m => m.league_id === id).length;
   return `<div class="card plain"><div class="h2">Leagues</div><div class="small muted">Only you can create leagues. The admin you name needs an app account first (ask them to sign up, then approve them). Their league emails will reply to the address you enter.</div>
     <div class="list">${lg.data.map((l, i) => `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · admin ' + esc(l.admin_email) : ''}</div></div>${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : ''}</div></div>`).join('')}</div></div>
+    <div class="card plain"><div class="h2">Add someone to a league</div><div class="small muted">They need an account first. League admins can run that league's races, picks, results and money. Members just play.</div>
+      <form data-form="leaguemember" style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="lm-l">League</label><select class="inp" id="lm-l" name="league">${lg.data.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="lm-u">Person</label><select class="inp" id="lm-u" name="user">${(pf.data || []).map(p => `<option value="${p.user_id}">${esc(p.display_name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="lm-r">Role</label><select class="inp" id="lm-r" name="role"><option value="member">Member</option><option value="admin">League admin</option></select></div>
+        <button class="btn" type="submit">Add to league</button></form></div>
     <div class="card plain"><div class="h2">Create a league</div>
       <form data-form="newleague" style="display:flex;flex-direction:column;gap:12px">
         <div class="field"><label for="nl-n">League name</label><input class="inp" id="nl-n" name="name" required maxlength="60"></div>
         <div class="field"><label for="nl-e">League admin's email</label><input class="inp" id="nl-e" name="email" type="email" inputmode="email" required></div>
         <button class="btn" type="submit">Create league</button></form></div>
-    <div class="card plain"><div class="small muted">Heads-up: in this first step each league has its own seasons and members, but admin permissions are still shared across the app. Per-league admin powers come next.</div></div>`;
+    <div class="card plain"><div class="small muted">Each league has its own seasons, members and admins. A league admin only has power inside their league, and members can't see other leagues.</div></div>`;
 }
 
 /* ---------- season recap ---------- */
@@ -2323,6 +2332,11 @@ const forms = {
   async addrace(f) {
     const d = new FormData(f); const tz = S.season.timezone; const fp1 = fromLocalInput(d.get('fp1'), tz);
     await run(() => S.sb.from('races').insert({ season_id: S.season.id, round: +d.get('round'), name: d.get('name').trim(), fp1_start: fp1, race_start: fromLocalInput(d.get('race'), tz), pick_deadline: fp1 ? eveningBefore(fp1, tz, '21:30') : null }), 'Race added.'); render();
+  },
+  async leaguemember(f) {
+    const d = new FormData(f);
+    const r = await run(() => S.sb.rpc('add_league_member', { p_league: +d.get('league'), p_user: d.get('user'), p_role: d.get('role') }), 'Added.');
+    if (r) render();
   },
   async newleague(f) {
     const d = new FormData(f);
