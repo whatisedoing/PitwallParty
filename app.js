@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.21.0';
+const VERSION = '0.21.1';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -626,7 +626,9 @@ async function alertsAdmin() {
   if (!can('settings')) return `<div class="card plain"><div class="muted">You need the settings permission to manage reminders.</div></div>`;
   const [a, q, an] = await Promise.all([S.sb.rpc('get_notify_admin'), S.sb.from('notification_queue').select('id,channel,kind,status,error,title,created_at,profiles(display_name)').order('id', { ascending: false }).limit(25), S.sb.from('announcements').select('id,title,body,created_at,push_count,email_count,nobody_count').order('id', { ascending: false }).limit(5)]);
   if (a.error) return `<div class="card plain"><div class="h2">Reminders</div><div class="msg err">${esc(a.error.message)}</div><div class="small muted">If this says a function does not exist, the v0.8 database step has not been run yet.</div></div>`;
-  S.guideCard = `<div class="card plain" style="gap:6px"><div class="h2">Agreement pop-up</div><div class="small muted">The privacy and terms screen everyone sees once. Preview it here (nothing is saved).</div><button class="btn small" data-act="termsPreview" style="align-self:flex-start">Preview the pop-up</button></div><div class="card plain" style="gap:6px"><div class="h2">First-run guide</div><div class="small muted">New members see this short tour the first time they open the app. Preview it exactly as they will (nothing is saved).</div><button class="btn small" data-act="guidePreview" style="align-self:flex-start">Preview the guide</button></div>`;
+  S.guideCard = `<div class="card plain"><div class="h2">Email replies</div><div class="small muted">Emails go out from the Pitwall address. When someone replies, it goes to the address below${S.league ? ' (for ' + esc(S.league.name) + ')' : ''}.</div>
+    <form data-form="replyto" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="rt-e">Reply-to email</label><input class="inp" id="rt-e" name="email" type="email" inputmode="email" value="${esc(S.league?.admin_email || '')}" placeholder="you@example.com"></div><button class="btn small" type="submit" style="align-self:flex-start">Save</button></form></div>
+    <div class="card plain" style="gap:6px"><div class="h2">Agreement pop-up</div><div class="small muted">The privacy and terms screen everyone sees once. Preview it here (nothing is saved).</div><button class="btn small" data-act="termsPreview" style="align-self:flex-start">Preview the pop-up</button></div><div class="card plain" style="gap:6px"><div class="h2">First-run guide</div><div class="small muted">New members see this short tour the first time they open the app. Preview it exactly as they will (nothing is saved).</div><button class="btn small" data-act="guidePreview" style="align-self:flex-start">Preview the guide</button></div>`;
   const c = a.data, hrs = new Set(c.remind_hours || []), url = c.app_url || (location.origin + location.pathname.replace(/index\.html$/, ''));
   const stPill = st => st === 'sent' ? '<span class="pill green">SENT</span>' : st === 'failed' ? '<span class="pill" style="color:var(--danger)">FAILED</span>' : st === 'skipped' ? '<span class="pill grey">SKIPPED</span>' : '<span class="pill grey">WAITING</span>';
   const lbl = hrsLabel;
@@ -2332,6 +2334,10 @@ const forms = {
   async addrace(f) {
     const d = new FormData(f); const tz = S.season.timezone; const fp1 = fromLocalInput(d.get('fp1'), tz);
     await run(() => S.sb.from('races').insert({ season_id: S.season.id, round: +d.get('round'), name: d.get('name').trim(), fp1_start: fp1, race_start: fromLocalInput(d.get('race'), tz), pick_deadline: fp1 ? eveningBefore(fp1, tz, '21:30') : null }), 'Race added.'); render();
+  },
+  async replyto(f) {
+    const r = await run(() => S.sb.rpc('set_league_reply_to', { p_league: S.leagueId, p_email: new FormData(f).get('email') || '' }), 'Saved.');
+    if (r) { S.season = null; S.seasonsLoaded = false; await loadSeason(true); render(); }
   },
   async leaguemember(f) {
     const d = new FormData(f);
