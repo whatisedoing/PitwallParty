@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.23.0';
+const VERSION = '0.24.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -363,7 +363,7 @@ async function homeView() {
         <span class="small muted">${next.pick_deadline ? 'Picks lock ' + esc(fmt(next.pick_deadline)) : 'Pick deadline not set'}</span>
         ${next.pick_deadline ? `<span class="pill" data-deadline="${esc(next.pick_deadline)}"></span>` : ''}</div>
       <a class="btn" href="#/picks">${open ? 'Edit your picks' : 'Picks open when the driver list is ready'}</a></div>`;
-  } else card = `<div class="card plain"><div class="h2">${S.races.length ? 'Season complete' : 'No races yet'}</div><div class="muted">${S.races.length ? 'All races are finished.' : 'The schedule has not been added yet.'}</div></div>`;
+  } else card = `<div class="card plain"><div class="h2">${S.races.length ? 'Season complete' : 'No races yet'}</div><div class="muted">${S.races.length ? 'All races are finished.' : 'The schedule has not been added yet.'}</div>${S.races.length ? '<a class="btn" href="#/recap" style="margin-top:8px">See the season recap</a>' : ''}</div>`;
   buildChart(tot.data || [], rp.data);
   let notices = '';
   if (anyAdmin()) {
@@ -627,8 +627,7 @@ async function alertsAdmin() {
   const [a, q, an] = await Promise.all([S.sb.rpc('get_notify_admin'), S.sb.from('notification_queue').select('id,channel,kind,status,error,title,created_at,profiles(display_name)').order('id', { ascending: false }).limit(25), S.sb.from('announcements').select('id,title,body,created_at,push_count,email_count,nobody_count').order('id', { ascending: false }).limit(5)]);
   if (a.error) return `<div class="card plain"><div class="h2">Reminders</div><div class="msg err">${esc(a.error.message)}</div><div class="small muted">If this says a function does not exist, the v0.8 database step has not been run yet.</div></div>`;
   S.guideCard = `<div class="card plain"><div class="h2">Email replies</div><div class="small muted">Emails go out from the Pitwall address. When someone replies, it goes to the address below${S.league ? ' (for ' + esc(S.league.name) + ')' : ''}.</div>
-    <form data-form="replyto" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="rt-e">Reply-to email</label><input class="inp" id="rt-e" name="email" type="email" inputmode="email" value="${esc(S.league?.admin_email || '')}" placeholder="you@example.com"></div><button class="btn small" type="submit" style="align-self:flex-start">Save</button></form></div>
-    <div class="card plain" style="gap:6px"><div class="h2">Agreement pop-up</div><div class="small muted">The privacy and terms screen everyone sees once. Preview it here (nothing is saved).</div><button class="btn small" data-act="termsPreview" style="align-self:flex-start">Preview the pop-up</button></div><div class="card plain" style="gap:6px"><div class="h2">First-run guide</div><div class="small muted">New members see this short tour the first time they open the app. Preview it exactly as they will (nothing is saved).</div><button class="btn small" data-act="guidePreview" style="align-self:flex-start">Preview the guide</button></div>`;
+    <form data-form="replyto" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="rt-e">Reply-to email</label><input class="inp" id="rt-e" name="email" type="email" inputmode="email" value="${esc(S.league?.admin_email || '')}" placeholder="you@example.com"></div><button class="btn small" type="submit" style="align-self:flex-start">Save</button></form></div>`;
   const c = a.data, hrs = new Set(c.remind_hours || []), url = c.app_url || (location.origin + location.pathname.replace(/index\.html$/, ''));
   const stPill = st => st === 'sent' ? '<span class="pill green">SENT</span>' : st === 'failed' ? '<span class="pill" style="color:var(--danger)">FAILED</span>' : st === 'skipped' ? '<span class="pill grey">SKIPPED</span>' : '<span class="pill grey">WAITING</span>';
   const lbl = hrsLabel;
@@ -637,7 +636,6 @@ async function alertsAdmin() {
       <div style="text-align:right;white-space:nowrap">${stPill(r.status)}<div class="mono muted" style="font-size:11px">${esc(fmt(r.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</div></div></div>`).join('');
   const anLog = (an.data || []).map(x => `<div class="small" style="padding:6px 0;border-top:1px solid var(--line)"><b>${esc(x.title)}</b> <span class="muted">· ${esc(fmt(x.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>
       <div class="muted">${esc(x.body)}</div><div class="muted mono" style="font-size:11px">${x.push_count} push · ${x.email_count} email${x.nobody_count ? ' · ' + x.nobody_count + ' owner(s) had both off' : ''}</div></div>`).join('');
-  const lead = S.leaderGuess || 'Sample Owner';
   await loadRaces();
   const nr = S.races.find(r => r.status === 'open' && r.pick_deadline && new Date(r.pick_deadline) > new Date());
   let nudgeCard = '';
@@ -654,11 +652,7 @@ async function alertsAdmin() {
       <div class="field"><label for="an-t">Title</label><input class="inp" id="an-t" name="title" maxlength="80" placeholder="e.g. Abu Dhabi results are in" required></div>
       <div class="field"><label for="an-b">Message</label><textarea class="inp" id="an-b" name="body" rows="4" maxlength="500" placeholder="Keep it short. Up to 500 characters." required></textarea></div>
       <button class="btn" type="submit">Send to all owners</button></form>
-    ${anLog ? `<div class="small muted" style="margin-top:4px">Recent announcements</div>${anLog}` : ''}</div>
-    <div class="card plain"><div class="h2">"New league leader" banner</div>
-      <div class="muted small">Owners see this for 5 seconds when they open the app and someone new has taken the lead. Try it here, on your screen only.</div>
-      <div class="field"><label for="lb-n">Name to show</label><input class="inp" id="lb-n" value="${esc(lead)}" maxlength="40"></div>
-      <div class="rowbtns"><button class="btn small ghost" data-act="testLeader">Preview the banner</button></div></div>`;
+    ${anLog ? `<div class="small muted" style="margin-top:4px">Recent announcements</div>${anLog}` : ''}</div>`;
   if (!(S.me.is_principal || S.me.is_admin)) return `${annCard}${S.guideCard}`;
   return `${annCard}${S.guideCard}<div class="card plain"><div class="h2">Pick reminders</div>
     <div class="muted small">Every 5 minutes the app checks each open race. Owners who haven't made all their picks get a reminder at each time below. If a time has already passed when the sheet opens, they get just the closest one. Owners can choose their own times in Profile &amp; settings; these are the default for anyone who hasn't.</div>
@@ -1491,16 +1485,11 @@ async function leaguesAdmin() {
 async function recapView() {
   const s = S.season; if (!s) return soon('Season recap');
   await loadRaces();
-  const [tot, rp, osp, dr, bp, bal, fav, td] = await Promise.all([
-    S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,podium_prize,season_rank,season_complete').eq('season_id', s.id),
-    S.sb.from('v_owner_race_points').select('race_id,round,owner_id,display_name,points,payout').eq('season_id', s.id).eq('race_status', 'final').limit(5000),
-    S.sb.from('v_owner_session_points').select('race_id,owner_id,n_picks,n_scoring,bonus_points').eq('session_type', 'race').limit(5000),
-    S.sb.from('v_recap_drivers').select('code,name,picks,scored,avg_pay').eq('season_id', s.id),
-    S.sb.from('v_recap_best_single').select('owner_id,round,code,name,finish_position,base_points,multiplier,pts').eq('season_id', s.id),
-    S.sb.from('v_my_balance').select('*').eq('season_id', s.id),
-    S.sb.from('v_recap_fav_pick').select('owner_id,code,name,picks,pts').eq('season_id', s.id),
-    S.sb.from('v_recap_top_driver').select('round,code,name,pts,owners').eq('season_id', s.id).order('pts', { ascending: false }).limit(1)]);
-  for (const r of [tot, rp, osp, dr, bp]) if (r.error) return `<div class="card plain"><div class="msg err">${esc(r.error.message)}</div><div class="small muted">If this mentions a missing view, run the v0.20 migration.</div></div>`;
+  if (!S.seasonComplete) return `<div class="card plain"><div class="h2">${s.year} season recap</div><div class="muted">The recap opens once the season is complete.</div></div>`;
+  const [rc, bal] = await Promise.all([S.sb.rpc('get_recap', { p_season: s.id, p_rebuild: !!S.recapRebuild }), S.sb.from('v_my_balance').select('*').eq('season_id', s.id)]);
+  S.recapRebuild = false;
+  if (rc.error) return `<div class="card plain"><div class="msg err">${esc(rc.error.message)}</div><div class="small muted">If this says a function does not exist, run the v0.24 database step.</div></div>`;
+  const tot = { data: rc.data.tot }, rp = { data: rc.data.rp }, dr = { data: rc.data.dr }, bp = { data: rc.data.bs }, fav = { data: rc.data.fav }, td = { data: rc.data.td };
   const rounds = [...new Set(rp.data.map(r => r.round))].sort((x, y) => x - y);
   if (!rounds.length || !tot.data.length) return `<div class="card plain"><div class="h2">${s.year} season recap</div><div class="muted">The recap fills in once races have been scored.</div></div>`;
   const nm = Object.fromEntries(tot.data.map(t => [t.owner_id, t.display_name])), owners = tot.data.map(t => t.owner_id);
@@ -1519,7 +1508,7 @@ async function recapView() {
   const top3 = [...tot.data].sort((x, y) => (x.season_rank || 99) - (y.season_rank || 99)).slice(0, 3);
   const climb = o => { let best = { d: 0 }; for (let i = 0; i < rounds.length; i++) for (let j = i + 1; j < rounds.length; j++) { const d = rank[o][i] - rank[o][j]; if (d > best.d) best = { d, from: rank[o][i], to: rank[o][j], r1: rounds[i], r2: rounds[j] }; } return best; };
   const hit = {}, trip = {}; owners.forEach(o => { hit[o] = { p: 0, s: 0 }; trip[o] = 0; });
-  osp.data.forEach(r => { if (!hit[r.owner_id] || !raceOfId[r.race_id]) return; hit[r.owner_id].p += Number(r.n_picks); hit[r.owner_id].s += Number(r.n_scoring); if (Number(r.bonus_points) > 0) trip[r.owner_id]++; });
+  rc.data.osp.forEach(r => { if (!hit[r.owner_id]) return; hit[r.owner_id].p += Number(r.picks); hit[r.owner_id].s += Number(r.scoring); trip[r.owner_id] += Number(r.trips); });
   const rate = o => hit[o].p ? hit[o].s / hit[o].p : 0;
   const maxBy = (arr, f) => arr.reduce((b, x) => (b === null || f(x) > f(b)) ? x : b, null);
   const wins = {}; owners.forEach(o => wins[o] = 0);
@@ -1551,7 +1540,7 @@ async function recapView() {
   const podium = (t, i) => { const h = [64, 46, 34][i]; return `<div style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;flex:1;min-width:0"><div style="font-weight:700;font-size:${i === 0 ? 16 : 14}px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(short(t.display_name))}</div><div class="mono small" style="color:var(--green)">${money(t.earned)}</div><div style="width:100%;height:${h}px;border-radius:8px 8px 0 0;background:${medal[i]};color:#111;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px">${i + 1}</div></div>`; };
   const pod = [top3[1], top3[0], top3[2]].map((t, k) => t ? podium(t, [1, 0, 2][k]) : '<div style="flex:1"></div>').join('');
   const wl = st > 0.004 ? '+' + money(st) : st < -0.004 ? '−' + money(-st) : '$0.00';
-  return `<div class="card" style="border-top:3px solid var(--amber)"><div class="eyebrow">${s.year} season recap · ${rounds.length} races${S.seasonComplete ? '' : ' · preview'}</div>
+  return `<div class="card" style="border-top:3px solid var(--amber)"><div class="eyebrow">${s.year} season recap · ${rounds.length} races</div>
       <div class="small muted">Champion</div><div class="big" style="font-size:32px;color:var(--amber)">${esc(short(champ.display_name))}</div>
       <div class="muted"><span style="color:var(--green)">${money(champ.earned)} earned</span> · led for ${ledFor} race${ledFor === 1 ? '' : 's'}</div>
       <div style="display:flex;gap:8px;align-items:flex-end;margin-top:8px">${pod}</div></div>
@@ -1579,7 +1568,8 @@ async function recapView() {
       ${over ? `<div class="eyebrow" style="margin-top:6px">Most overrated</div><div>${chip(`${dn2(over.name)} · ${money(over.avg_pay)} avg`)}</div>` : ''}</div>
     ${mb ? `<div class="card" style="border-top:3px solid ${st >= 0 ? 'var(--green)' : 'var(--amber)'}"><div class="eyebrow">Money</div><div class="small muted">Your winnings/owings</div>
       <div class="big" style="font-size:40px;color:${st > 0.004 ? 'var(--green)' : st < -0.004 ? 'var(--amber)' : 'var(--text)'}">${wl}</div>
-      <a href="#/money" style="color:var(--amber)">See Money for the full statement</a></div>` : ''}`;
+      <a href="#/money" style="color:var(--amber)">See Money for the full statement</a></div>` : ''}
+    ${can('settings') ? '<div style="text-align:center"><button class="btn small ghost" data-act="rebuildRecap">Refresh recap numbers</button><div class="small muted">The recap is saved after it is first built. Use this if a result was corrected.</div></div>' : ''}`;
 }
 
 /* ---------- race breakdown (everyone) ---------- */
@@ -2104,7 +2094,6 @@ const act = {
       <button class="dritem" data-act="goInbox"><span>Notifications</span>${S.inboxUnread ? `<small style="color:var(--amber)">${S.inboxUnread} new</small>` : ''}</button>
       <button class="dritem" data-act="goCalendar">Race calendar</button>
       <button class="dritem" data-act="goRules">League rules</button>
-      ${S.season && (S.seasonComplete || anyAdmin()) ? `<button class="dritem" data-act="goRecap"><span>Season recap</span>${S.seasonComplete ? '' : '<small>preview</small>'}</button>` : ''}
       <button class="dritem" data-act="goLegal">Privacy &amp; terms</button>
       <button class="dritem" data-act="goProfile">Profile &amp; settings</button>
       <button class="dritem" data-act="signout">Sign out</button>
@@ -2114,7 +2103,7 @@ const act = {
   },
   goProfile() { act.closeMenu(); location.hash = '#/profile'; },
   goRules() { act.closeMenu(); location.hash = '#/rules'; },
-  goRecap() { act.closeMenu(); location.hash = '#/recap'; },
+  async rebuildRecap() { S.recapRebuild = true; render(); },
   goLegal() { act.closeMenu(); location.hash = '#/legal'; },
   pickLeague(el) { localStorage.setItem('leagueId', el.dataset.id); localStorage.removeItem('seasonId'); S.season = null; S.seasonsLoaded = false; S.pc = null; S.scoring = null; act.closeMenu(); location.hash = '#/home'; render(); },
   termsPreview() { openTerms(true); },
