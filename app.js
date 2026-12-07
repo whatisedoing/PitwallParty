@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.21.1';
+const VERSION = '0.22.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -675,12 +675,17 @@ async function alertsAdmin() {
 }
 async function ownersAdmin() {
   if (!can('owners')) return '<div class="card plain muted">You do not have the Owners privilege.</div>';
-  const [pr, inv, so] = await Promise.all([
+  const [pr0, inv0, so, lmq] = await Promise.all([
     S.sb.from('profiles').select('*').order('display_name'),
     S.sb.from('invites').select('*').order('created_at'),
-    S.season ? S.sb.from('season_owners').select('owner_id').eq('season_id', S.season.id) : Promise.resolve({ data: [] })
+    S.season ? S.sb.from('season_owners').select('owner_id').eq('season_id', S.season.id) : Promise.resolve({ data: [] }),
+    S.sb.from('league_members').select('user_id').eq('league_id', S.leagueId || 1)
   ]);
-  for (const r of [pr, inv, so]) if (r.error) throw r.error;
+  for (const r of [pr0, inv0, so, lmq]) if (r.error) throw r.error;
+  /* only this league's people (the principal admin also sees accounts still waiting for approval) */
+  const inLg = new Set((lmq.data || []).map(x => x.user_id));
+  const pr = { data: pr0.data.filter(p => inLg.has(p.user_id) || (!p.approved && S.me.is_principal)) };
+  const inv = { data: inv0.data.filter(i => (i.league_id || 1) === (S.leagueId || 1)) };
   S.peopleCache = pr.data;
   const inSeason = new Set(so.data.map(r => r.owner_id));
   const pending = inv.data.filter(i => !i.claimed_by);
@@ -694,7 +699,7 @@ async function ownersAdmin() {
         ${S.season ? `<button class="btn small ${inSeason.has(p.user_id) ? '' : 'ghost'}" data-act="toggleSeason" data-id="${p.user_id}" data-in="${inSeason.has(p.user_id) ? 1 : 0}">${inSeason.has(p.user_id) ? 'In ' + S.season.year + ' ✓' : 'Add to ' + S.season.year}</button>` : ''}
         <button class="btn small ghost" data-act="renameOwner" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Rename</button>
         ${ph ? `<button class="btn small ghost" data-act="mergePh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Merge into…</button><button class="btn small danger" data-act="delPh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Delete</button>` : ''}
-        ${me || ph ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
+        ${me || ph || !(S.me.is_principal || S.me.is_admin) ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
         ${S.me.is_admin && !me && !ph ? `<button class="btn small ghost" data-act="privileges" data-id="${p.user_id}">Privileges</button>` : ''}
       </div></div>`;
   }).join('');
@@ -1866,7 +1871,7 @@ const act = {
   async toggleApproved(el) {
     const ok = el.dataset.ok === '1';
     if (ok && !confirm('Block this person from the app? Their history stays.')) return;
-    await run(() => S.sb.rpc('set_member_approved', { p_user: el.dataset.id, p_approved: !ok }), ok ? 'Blocked.' : 'Approved.'); render();
+    await run(() => S.sb.rpc('set_member_approved', { p_user: el.dataset.id, p_approved: !ok, p_league: S.leagueId || 1 }), ok ? 'Blocked.' : 'Approved.'); render();
   },
   async renameOwner(el) {
     const n = prompt('New display name:', el.dataset.name); if (!n || n === el.dataset.name) return;
@@ -2274,8 +2279,8 @@ const forms = {
   async announce(f) {
     const d = new FormData(f), title = (d.get('title') || '').trim(), body = (d.get('body') || '').trim();
     if (!title || !body) { flash('Add a title and a message.', 'err'); return; }
-    if (!confirm('Send this announcement to all owners now?')) return;
-    const r = await run(() => S.sb.rpc('send_announcement', { p_title: title, p_body: body }));
+    if (!confirm('Send this announcement to everyone in ' + (S.league?.name || 'this league') + ' now?')) return;
+    const r = await run(() => S.sb.rpc('send_announcement', { p_title: title, p_body: body, p_league_id: S.leagueId || 1 }));
     if (r) { const x = r.data || {}; flash(`Sent: ${x.push || 0} push, ${x.email || 0} email.${x.nobody ? ' ' + x.nobody + ' owner(s) have both turned off.' : ''}`, 'ok'); render(); }
   },
   async alerts(f) {
@@ -2285,7 +2290,7 @@ const forms = {
   },
   async invite(f) {
     const d = new FormData(f);
-    const r = await run(() => S.sb.rpc('invite_owner', { p_email: d.get('email'), p_name: d.get('name'), p_season_id: d.has('addSeason') && S.season ? S.season.id : null }));
+    const r = await run(() => S.sb.rpc('invite_owner', { p_email: d.get('email'), p_name: d.get('name'), p_season_id: d.has('addSeason') && S.season ? S.season.id : null, p_league_id: S.leagueId || 1 }));
     if (r) flash(r.data === 'joined' ? 'They already had an account. They are approved now.' : 'Added to the allow list. Now tap "Send the app link" below to tell them.', 'ok');
     render();
   },
