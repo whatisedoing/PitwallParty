@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.25.0';
+const VERSION = '0.26.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -102,7 +102,7 @@ async function checkLeader() {
   if (S.leaderChecked || !S.season || !S.me || !S.me.approved) return; S.leaderChecked = true;
   try {
     if (S.me.spoiler_guard) { await loadRaces(); if (spoilerGate()) { S.leaderChecked = false; return; } }
-    const { data } = await S.sb.from('v_owner_season_totals').select('owner_id,display_name,earned,season_rank').eq('season_id', S.season.id).eq('season_rank', 1);
+    const tt = await loadTotals(S.season.id); const data = (tt.data || []).filter(r => r.season_rank === 1);
     if (!data || !data.length || !data.some(r => Number(r.earned) > 0)) return;
     S.leaderGuess = data.map(r => r.display_name).join(' & ');
     const key = data.map(r => r.owner_id).sort().join(','), k = 'leader_' + S.season.id, prev = getFlag(k);
@@ -152,8 +152,16 @@ function flash(text, kind = 'ok') {
 }
 const flashHtml = () => '';
 const dn = d => d ? (d.nickname || d.name || '?') : '?';          // a driver's display name (nickname wins)
+/* short-lived cache for the heavy standings/points queries (cleared after any change) */
+const QC = new Map();
+function invalidate() { QC.clear(); S.racesAt = 0; }
+async function qc(key, fn, ttl = 20000) {
+  const hit = QC.get(key); if (hit && Date.now() - hit.t < ttl) return hit.v;
+  const v = await fn(); if (v && !v.error) QC.set(key, { t: Date.now(), v }); return v;
+}
+const loadTotals = sid => qc('tot:' + sid, () => S.sb.from('v_owner_season_totals').select('*').eq('season_id', sid).order('earned', { ascending: false }).order('display_name'));
 async function run(fn, okText) {            // run a database call, show the result as a message
-  try { const r = await fn(); if (r && r.error) throw r.error; if (okText) flash(okText, 'ok'); return r; }
+  try { const r = await fn(); invalidate(); if (r && r.error) throw r.error; if (okText) flash(okText, 'ok'); return r; }
   catch (e) { flash(e.message || String(e), 'err'); return null; }
 }
 function dialog(html) { const d = $('#dlg'); d.innerHTML = html; if (!d.open) d.showModal(); return d; }
@@ -205,9 +213,9 @@ async function loadMe() {
   const { data, error } = await S.sb.from('profiles').select('*').eq('user_id', S.session.user.id).maybeSingle();
   if (error) throw error;
   S.me = data;
-  await loadFlags(); await loadInbox();
-  await loadHs();
-  try { const r = await S.sb.rpc('get_reminder_defaults'); S.leagueRemind = r.error ? [] : (r.data || []); } catch (e) { S.leagueRemind = []; }
+  await Promise.all([loadFlags(), loadInbox(), loadHs(),
+    S.sb.rpc('get_reminder_defaults').then(r => { S.leagueRemind = r.error ? [] : (r.data || []); }, () => { S.leagueRemind = []; })]);
+  S.inboxUnread = (S.inbox || []).filter(x => x.id > Number(getFlag('inbox_seen') || 0)).length;
 }
 async function loadHs() {
   const { data } = await S.sb.from('app_meta').select('value').eq('key', 'headshot_pattern').maybeSingle();
@@ -222,11 +230,10 @@ async function loadSeason(force) {
   const savedL = Number(localStorage.getItem('leagueId'));
   S.leagueId = (S.leagues.find(l => l.id === savedL) || S.leagues[0] || {}).id || null;
   S.league = S.leagues.find(l => l.id === S.leagueId) || null;
-  { const mm = await S.sb.from('league_members').select('league_id,role,permissions').eq('user_id', S.me.user_id);
-    if (!mm.error) { S.lm = (mm.data || []).find(m => m.league_id === S.leagueId) || null; S.lmLoaded = true; } else { S.lm = null; S.lmLoaded = false; } }
   let sq = S.sb.from('seasons').select('*').order('year', { ascending: false });
   if (S.leagueId) sq = sq.eq('league_id', S.leagueId);
-  const { data, error } = await sq;
+  const [mm, { data, error }] = await Promise.all([S.sb.from('league_members').select('league_id,role,permissions').eq('user_id', S.me.user_id), sq]);
+  if (!mm.error) { S.lm = (mm.data || []).find(m => m.league_id === S.leagueId) || null; S.lmLoaded = true; } else { S.lm = null; S.lmLoaded = false; }
   if (error) throw error;
   S.seasons = data || [];
   const saved = Number(localStorage.getItem('seasonId'));
@@ -235,11 +242,11 @@ async function loadSeason(force) {
 }
 async function loadRaces() {
   if (!S.season) { S.races = []; return; }
-  const { data, error } = await S.sb.from('races').select('*').eq('season_id', S.season.id).order('round');
+  if (S.racesAt && S.racesSeason === S.season.id && Date.now() - S.racesAt < 8000) return;   // fresh enough (cleared after any change)
+  const [{ data, error }, oc] = await Promise.all([S.sb.from('races').select('*').eq('season_id', S.season.id).order('round'),
+    S.sb.from('season_owners').select('owner_id', { count: 'exact', head: true }).eq('season_id', S.season.id)]);
   if (error) throw error;
-  S.races = data || [];
-  const oc = await S.sb.from('season_owners').select('owner_id', { count: 'exact', head: true }).eq('season_id', S.season.id);
-  S.ownerCount = oc.count || 0;
+  S.races = data || []; S.ownerCount = oc.count || 0; S.racesAt = Date.now(); S.racesSeason = S.season.id;
 }
 
 /* ---------- render ---------- */
@@ -332,8 +339,8 @@ async function homeView() {
   if (!S.guideChecked) { S.guideChecked = true; if (!getFlag('terms_v1')) setTimeout(() => openTerms(), 500); else if (guideDue()) setTimeout(() => openGuide(0), 700); }
   if (!s) return `<div class="card plain"><div class="h2">No season yet</div><div class="muted">${can('settings') ? 'Open Admin, then Season, to create the first season.' : 'The admin has not set up a season yet.'}</div>${can('settings') ? '<a class="btn" href="#/admin/season">Set up a season</a>' : ''}</div>`;
   const [tot, rp, so] = await Promise.all([
-    S.sb.from('v_owner_season_totals').select('*').eq('season_id', s.id).order('earned', { ascending: false }).order('display_name'),
-    S.sb.from('v_owner_race_points').select('round,owner_id,payout').eq('season_id', s.id).eq('race_status', 'final'),
+    loadTotals(s.id),
+    qc('rpf:' + s.id, () => S.sb.from('v_owner_race_points').select('round,owner_id,payout').eq('season_id', s.id).eq('race_status', 'final')),
     S.sb.from('season_owners').select('owner_id').eq('season_id', s.id)
   ]);
   for (const r of [tot, rp, so]) if (r.error) throw r.error;
@@ -1134,7 +1141,7 @@ async function gridToggle(el) {
   if (!targets.length) { el.checked = !el.checked; flash('There are no upcoming races yet. Add the race calendar first (Races tab).', 'err'); return; }
   const ids = [...document.querySelectorAll('input[data-change=gridtoggle]:checked')].map(x => +x.value);   // the whole grid as shown, saved to every upcoming race
   updateGridCount();
-  const del = await S.sb.from('race_entries').delete().in('race_id', targets);
+  invalidate(); const del = await S.sb.from('race_entries').delete().in('race_id', targets);
   if (del.error) { flash(del.error.message, 'err'); return render(); }
   if (ids.length) { const ins = await S.sb.from('race_entries').insert(targets.flatMap(race_id => ids.map(driver_id => ({ race_id, driver_id })))); if (ins.error) { flash(ins.error.message, 'err'); return render(); } }
 }
@@ -1376,8 +1383,8 @@ async function moneyView() {
   await loadRaces(); { const gate = spoilerGate(); if (gate) return gateView(gate); }
   const admin = can('payments');
   const [bal, tot, pay, nxt] = await Promise.all([
-    S.sb.from('v_my_balance').select('*').eq('season_id', s.id),
-    S.sb.from('v_owner_season_totals').select('owner_id,earned,podium_prize,projected_podium_prize,season_complete,season_rank').eq('season_id', s.id),
+    qc('bal:' + s.id, () => S.sb.from('v_my_balance').select('*').eq('season_id', s.id)),
+    loadTotals(s.id),
     S.sb.from('payments').select('id,owner_id,kind,amount,paid_on,note,profiles(display_name)').eq('season_id', s.id).order('paid_on', { ascending: false }).order('id', { ascending: false }),
     S.sb.from('season_owners').select('owner_id,next_status').eq('season_id', s.id)
   ]);
@@ -1494,7 +1501,7 @@ async function recapView() {
   const s = S.season; if (!s) return soon('Season recap');
   await loadRaces();
   if (!S.seasonComplete) return `<div class="card plain"><div class="h2">${s.year} season recap</div><div class="muted">The recap opens once the season is complete.</div></div>`;
-  const [rc, bal] = await Promise.all([S.sb.rpc('get_recap', { p_season: s.id, p_rebuild: !!S.recapRebuild }), S.sb.from('v_my_balance').select('*').eq('season_id', s.id)]);
+  const [rc, bal] = await Promise.all([S.sb.rpc('get_recap', { p_season: s.id, p_rebuild: !!S.recapRebuild }), qc('bal:' + s.id, () => S.sb.from('v_my_balance').select('*').eq('season_id', s.id))]);
   S.recapRebuild = false;
   if (rc.error) return `<div class="card plain"><div class="msg err">${esc(rc.error.message)}</div><div class="small muted">If this says a function does not exist, run the v0.24 database step.</div></div>`;
   const tot = { data: rc.data.tot }, rp = { data: rc.data.rp }, dr = { data: rc.data.dr }, bp = { data: rc.data.bs }, fav = { data: rc.data.fav }, td = { data: rc.data.td };
@@ -1594,10 +1601,10 @@ async function raceView() {
     S.sb.from('v_session_scores').select('driver_id,finish_position,status,effective_position,base_points,row_rank,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id').eq('race_id', race.id),
     S.sb.from('drivers').select('id,code,name,nickname,team,headshot_url,vegas_odds'),
-    S.sb.from('v_owner_race_points').select('owner_id,display_name,points,all_owner_points,race_pot,payout,sprint_points,sprint_pot').eq('race_id', race.id),
-    S.sb.from('v_owner_session_points').select('owner_id,n_scoring,bonus_points').eq('race_id', race.id).eq('session_type', 'race'),
+    qc('rpr:' + race.id, () => S.sb.from('v_owner_race_points').select('owner_id,display_name,points,all_owner_points,race_pot,payout,sprint_points,sprint_pot').eq('race_id', race.id)),
+    qc('osr:' + race.id, () => S.sb.from('v_owner_session_points').select('owner_id,n_scoring,bonus_points').eq('race_id', race.id).eq('session_type', 'race')),
     S.sb.from('picks').select('owner_id,row_rank').eq('race_id', race.id),
-    S.sb.from('v_owner_race_points').select('owner_id,round,points').eq('season_id', s.id).lt('round', race.round)
+    qc('rpb:' + s.id + ':' + race.round, () => S.sb.from('v_owner_race_points').select('owner_id,round,points').eq('season_id', s.id).lt('round', race.round))
   ]);
   for (const r of [sc, sr, dr, rp, ps, pk, hist]) if (r.error) throw r.error;
   const drv = Object.fromEntries(dr.data.map(d => [d.id, d]));
@@ -1755,7 +1762,7 @@ async function calendarView() {
     locs = await raceLocations(s.year);
     if (can('schedule') && Object.keys(locs).length && !S['locSaved' + s.id]) {      // save them once so everyone sees them without a lookup
       S['locSaved' + s.id] = true;
-      Promise.all(S.races.filter(r => !r.locality && locs[r.round]).map(r => S.sb.from('races').update({ locality: locs[r.round].locality, country: locs[r.round].country }).eq('id', r.id))).catch(() => {});
+      Promise.all(S.races.filter(r => !r.locality && locs[r.round]).map(r => S.sb.from('races').update({ locality: locs[r.round].locality, country: locs[r.round].country }).eq('id', r.id))).then(invalidate).catch(() => {});
     }
   }
   const purse = S.ownerCount * Number(s.buy_in) - (s.podium_prizes || []).reduce((a, b) => a + Number(b), 0);
@@ -1860,7 +1867,7 @@ const act = {
   },
   closeDlgReload() { closeDialog(); },
   reload: () => location.reload(),
-  async signout() { await S.sb.auth.signOut(); S.me = null; S.season = null; S.pc = null; S.seasonsLoaded = false; location.hash = '#/home'; render(); },
+  async signout() { invalidate(); await S.sb.auth.signOut(); S.me = null; S.season = null; S.pc = null; S.seasonsLoaded = false; location.hash = '#/home'; render(); },
   authmode(el, ev) { ev.preventDefault(); authView($('#app'), el.dataset.mode); },
   async forgot(el, ev) {
     ev.preventDefault(); const email = prompt('Enter your email and we will send a reset link:'); if (!email) return;
@@ -2240,7 +2247,7 @@ const forms = {
     if (ids.length !== (s.multipliers || []).length && !confirm(`You ticked ${ids.length} drivers but there are ${s.multipliers.length} multipliers. A sheet can't be built until they match. Save anyway?`)) return;
     const targets = S.races.filter(r => r.status === 'scheduled').map(r => r.id);
     if (!targets.length) { flash('There are no upcoming races to apply this to. Add the calendar first.', 'err'); return render(); }
-    const del = await S.sb.from('race_entries').delete().in('race_id', targets);
+    invalidate(); const del = await S.sb.from('race_entries').delete().in('race_id', targets);
     if (del.error) { flash(del.error.message, 'err'); return render(); }
     const rows = targets.flatMap(rid => ids.map(did => ({ race_id: rid, driver_id: did })));
     await run(() => S.sb.from('race_entries').insert(rows), `Grid saved to ${targets.length} races.`); render();
