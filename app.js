@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -1322,7 +1322,7 @@ async function picksAdmin() {
 
 /* ---------- money ---------- */
 const todayIn = tz => { const p = tzParts(new Date(), tz); return `${p.year}-${p.month}-${p.day}`; };
-const settleOf = b => Number(b.total_winnings || 0) - Number(b.buy_in || 0) + Number(b.paid_in || 0) - Number(b.paid_out || 0);   // + = the league owes them, - = they owe the league
+const settleOf = b => Number(b.total_winnings || 0) - Number(b.buy_in || 0) + Number(b.paid_in || 0) + Number(b.carry_in || 0) - Number(b.paid_out || 0) - Number(b.carry_out || 0);   // carry_in/out = retainer carried between seasons; + = the league owes them, - = they owe the league
 
 const LEGAL_UPDATED = 'Dec 6, 2026', LEGAL_EMAIL = 'pitwallparty@gmail.com';
 const LEGAL = [
@@ -1368,8 +1368,8 @@ const NEXT_LABEL = { undecided: 'Not decided', continuing: 'Playing next season'
 /* what happens to one owner's money at settle-up: carry = part of the winnings kept back as next season's retainer */
 function settleDetail(b, status) {
   const st = settleOf(b), ret = Number(b.retainer || 0);
-  const carry = status === 'carry' ? Math.min(ret, Math.max(0, st)) : 0;
-  return { st, carry, cashOut: st > 0 ? st - carry : 0, cashIn: st < 0 ? -st : 0, retLeft: status === 'carry' ? ret - carry : 0 };
+  const carry = Number(b.carry_out || 0);   // already taken off st by settleOf
+  return { st, carry, cashOut: st > 0 ? st : 0, cashIn: st < 0 ? -st : 0, retLeft: status === 'carry' ? ret - carry : 0 };
 }
 function statementText(rows, st, year) {
   const L = [`${year} season settle-up`, ''];
@@ -1485,18 +1485,20 @@ async function moneyView() {
   let me = '';
   if (mine) {
     const st = settleOf(mine), done = mt && mt.season_complete, owedBy = st < -0.004, owedTo = st > 0.004;
-    const retDue = Math.max(0, n(mine.retainer) - n(mine.paid_in));
+    const retDue = Math.max(0, n(mine.retainer) - n(mine.paid_in) - n(mine.carry_in));
     me = `<div class="card"><div class="eyebrow">Your money · ${s.year}${done ? ' · final' : ' · if the season ended today'}</div>
       <div class="big" style="font-size:32px;color:${owedTo ? 'var(--green)' : owedBy ? 'var(--amber)' : 'var(--text)'}">${owedTo ? 'You are owed ' + money(st) : owedBy ? 'You owe ' + money(-st) : 'All square ✓'}</div>
-      ${retDue > 0.004 ? `<div class="msg">Your ${money(mine.retainer)} retainer hasn't been paid in yet${n(mine.paid_in) > 0 ? ' (' + money(retDue) + ' left)' : ''}.</div>` : ''}
+      ${retDue > 0.004 ? `<div class="msg">Your ${money(mine.retainer)} retainer hasn't been paid in yet${n(mine.paid_in) + n(mine.carry_in) > 0 ? ' (' + money(retDue) + ' left)' : ''}.</div>` : ''}
       <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px">
         ${line('Playing as a buy-in of', money(mine.buy_in))}
         ${line('Race winnings so far', money(mt ? mt.earned : 0))}
         ${done ? line('Season prize', money(mt.podium_prize)) : mt && n(mt.projected_podium_prize) > 0 ? line('Season prize if it ended now', money(mt.projected_podium_prize) + ' *', 'var(--mute)') : ''}
         ${line('Total winnings', money(mine.total_winnings), null, true)}</div>
       <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px">
-        ${line('Retainer / paid in so far', money(mine.paid_in), retDue > 0.004 ? 'var(--amber)' : 'var(--green)')}
+        ${line('Retainer / paid in so far', money(n(mine.paid_in) + n(mine.carry_in)), retDue > 0.004 ? 'var(--amber)' : 'var(--green)')}
+        ${n(mine.carry_in) > 0 ? line('  of which carried from ' + (s.year - 1), money(mine.carry_in)) : ''}
         ${n(mine.paid_out) > 0 ? line('Paid out to you so far', money(mine.paid_out)) : ''}
+        ${n(mine.carry_out) > 0 ? line('Carried to ' + (s.year + 1) + ' retainer', money(mine.carry_out)) : ''}
         ${line(owedBy ? 'Left for you to pay' : owedTo ? 'Left to pay you' : 'Left to settle', money(Math.abs(st)), owedTo ? 'var(--green)' : owedBy ? 'var(--amber)' : null, true)}</div>
       <div class="field"><label for="my-next">Your plan for ${s.year + 1}</label><select class="inp" id="my-next" data-change="myNext">${Object.entries(NEXT_LABEL).map(([k, v]) => `<option value="${k}" ${k === (nextOf[S.me.user_id] || 'undecided') ? 'selected' : ''}>${v}</option>`).join('')}</select><div class="small muted">"Carrying retainer forward" keeps up to ${money(mine.retainer)} of your winnings back as next season's retainer.</div></div>
       ${(() => { const ns = nextOf[S.me.user_id]; if (!ns || ns === 'undecided') return ''; const d = settleDetail(mine, ns);
@@ -1508,11 +1510,11 @@ async function moneyView() {
   let adminHtml = '';
   if (admin) {
     const rows = [...bal.data].sort((a, b) => a.display_name.localeCompare(b.display_name));
-    const retGot = rows.reduce((a, r) => a + Math.min(n(r.paid_in), n(r.retainer)), 0), retAll = rows.reduce((a, r) => a + n(r.retainer), 0);
+    const retGot = rows.reduce((a, r) => a + Math.min(n(r.paid_in) + n(r.carry_in), n(r.retainer)), 0), retAll = rows.reduce((a, r) => a + n(r.retainer), 0);
     const toCollect = rows.reduce((a, r) => a + Math.max(0, -settleOf(r)), 0), toPay = rows.reduce((a, r) => a + Math.max(0, settleOf(r)), 0), inPool = rows.reduce((a, r) => a + n(r.paid_in) - n(r.paid_out), 0);
-    const ownerRows = rows.map((r, i) => { const st = settleOf(r), ret = Math.max(0, n(r.retainer) - n(r.paid_in));
+    const ownerRows = rows.map((r, i) => { const st = settleOf(r), ret = Math.max(0, n(r.retainer) - n(r.paid_in) - n(r.carry_in));
       return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div style="min-width:0"><b>${esc(r.display_name)}</b>
-        <div class="small muted">Winnings ${money(r.total_winnings)} · paid in ${money(r.paid_in)}${n(r.paid_out) > 0 ? ' · paid out ' + money(r.paid_out) : ''}</div></div>
+        <div class="small muted">Winnings ${money(r.total_winnings)} · paid in ${money(r.paid_in)}${n(r.carry_in) > 0 ? ' · carried in ' + money(r.carry_in) : ''}${n(r.paid_out) > 0 ? ' · paid out ' + money(r.paid_out) : ''}${n(r.carry_out) > 0 ? ' · carried to ' + (s.year + 1) + ' ' + money(r.carry_out) : ''}</div></div>
         <div style="text-align:right;display:flex;flex-direction:column;gap:4px;align-items:flex-end">
           ${st > 0.004 ? `<span class="pill purse">PAY THEM ${money(st)}</span>` : st < -0.004 ? `<span class="pill">THEY OWE ${money(-st)}</span>` : '<span class="pill green">SQUARE</span>'}
           ${ret > 0.004 ? `<span class="pill grey">RETAINER DUE ${money(ret)}</span>` : ''}</div></div>
@@ -1540,7 +1542,7 @@ async function moneyView() {
   return `${me}${hist}${adminHtml}`;
 }
 function suggestAmount(b, kind) {
-  const st = settleOf(b), ret = Math.max(0, Number(b.retainer || 0) - Number(b.paid_in || 0));
+  const st = settleOf(b), ret = Math.max(0, Number(b.retainer || 0) - Number(b.paid_in || 0) - Number(b.carry_in || 0));
   const v = kind === 'payout' ? Math.max(0, st) : (ret > 0.004 ? ret : Math.max(0, -st));
   return v.toFixed(2);
 }
