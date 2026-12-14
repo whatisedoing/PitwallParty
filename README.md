@@ -25,8 +25,9 @@ Unofficial fan project. See [LICENSE.txt](LICENSE.txt): all rights reserved.
 Search for these comment headings: `permissions`, `boot`, `render`, `sign in`, `home`, `picks`, `money`, `leagues`, `admin:`, `actions`, `forms`, `event wiring`.
 
 ## Backend
+- Database setup is saved in [`supabase/`](supabase/)
 - Its own Supabase project (`bczqjsaqjssufnrwfcgv`)
-- Scoring and admin actions run in the database. That SQL is **not** stored in this repo.
+- Scoring and admin actions run in the database (see `supabase/schema.sql`)
 - The keep-alive job needs the repository secrets `SUPABASE_URL` and `SUPABASE_ANON_KEY`
 
 ## Releasing a new version
