@@ -2911,6 +2911,40 @@ begin
 end $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.trg_profile_new_account()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'auth'
+AS $function$
+declare o record; v_email text; v_match text; v_body text; v_n int := 0;
+begin
+  if new.is_placeholder or new.is_principal then return null; end if;
+  select email into v_email from auth.users where id = new.user_id;
+  -- a placeholder with the same first name is probably who this is
+  select string_agg(display_name, ', ') into v_match from profiles
+   where is_placeholder and lower(split_part(display_name, ' ', 1)) = lower(split_part(new.display_name, ' ', 1));
+  v_body := new.display_name || coalesce(' (' || v_email || ')', '') || ' just created an account.'
+         || case when v_match is not null then ' Possible placeholder to merge: ' || v_match || '.' else ' Merge them with their placeholder owner if they have one.' end;
+  for o in select pr.user_id, pr.notify_email, pr.notify_push, u.email
+             from profiles pr join auth.users u on u.id = pr.user_id
+            where pr.is_principal and not pr.is_placeholder
+  loop
+    insert into inbox (owner_id, kind, title, body, url) values (o.user_id, 'admin', 'New account: ' || new.display_name, v_body, '#/admin/owners');
+    if o.notify_push and exists (select 1 from push_subscriptions ps where ps.owner_id = o.user_id) then
+      insert into notification_queue (owner_id, kind, channel, title, body, url) values (o.user_id, 'announcement', 'push', 'New account: ' || new.display_name, v_body, '#/admin/owners'); v_n := v_n + 1;
+    end if;
+    if o.notify_email and o.email is not null then
+      insert into notification_queue (owner_id, kind, channel, title, body, to_address, url) values (o.user_id, 'announcement', 'email', 'New account: ' || new.display_name, v_body, o.email, '#/admin/owners'); v_n := v_n + 1;
+    end if;
+  end loop;
+  if v_n > 0 then perform notify_dispatch(); end if;
+  return null;
+exception when others then
+  return null;   -- never let a notification problem stop someone signing up
+end $function$
+;
+
 CREATE OR REPLACE FUNCTION public.trg_season_pull_owners()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -3813,6 +3847,8 @@ CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXEC
 CREATE TRIGGER picks_guard_trg BEFORE INSERT ON public.picks FOR EACH ROW EXECUTE FUNCTION picks_guard();
 
 CREATE TRIGGER profile_default_league AFTER INSERT OR UPDATE OF approved ON public.profiles FOR EACH ROW EXECUTE FUNCTION trg_profile_default_league();
+
+CREATE TRIGGER profile_new_account AFTER INSERT ON public.profiles FOR EACH ROW WHEN ((NOT new.is_placeholder)) EXECUTE FUNCTION trg_profile_new_account();
 
 CREATE TRIGGER results_inbox AFTER UPDATE OF status ON public.races FOR EACH ROW EXECUTE FUNCTION trg_results_inbox();
 
@@ -4980,6 +5016,9 @@ grant execute on function public.trg_member_default_group() to public;
 
 revoke all on function public.trg_profile_default_league() from public, anon, authenticated, service_role;
 grant execute on function public.trg_profile_default_league() to service_role;
+
+revoke all on function public.trg_profile_new_account() from public, anon, authenticated, service_role;
+grant execute on function public.trg_profile_new_account() to public;
 
 revoke all on function public.trg_results_inbox() from public, anon, authenticated, service_role;
 grant execute on function public.trg_results_inbox() to service_role;

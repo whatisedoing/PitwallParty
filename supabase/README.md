@@ -1,6 +1,6 @@
 # Database setup
 
-A copy of this app's structure in the Supabase project **Public Apps**, taken Dec 14, 2026.
+A copy of this app's structure in the Supabase project **Public Apps**, taken Dec 14, 2026 and updated Dec 26, 2026 (new-account alert).
 
 - `schema.sql`: tables, views, rules, permissions, functions and scheduled jobs
 - `functions/`: server functions
