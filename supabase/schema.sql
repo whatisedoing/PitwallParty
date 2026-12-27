@@ -2433,7 +2433,8 @@ CREATE OR REPLACE FUNCTION public.season_carry_out(p_season integer, p_owner uui
 AS $function$
 declare v numeric;
 begin
-  if not (is_service() or p_owner = auth.uid() or has_perm_season('payments', p_season) or has_perm('payments')) then return 0; end if;
+  if not (is_service() or p_owner = auth.uid() or has_perm('payments')
+          or exists (select 1 from seasons s where s.id = p_season and s.league_id in (select my_view_leagues('payments')))) then return 0; end if;
   select case when so.next_status = 'carry'
               then least(s.retainer, greatest(0, t.total_winnings - s.buy_in
                      + coalesce((select sum(p.amount) from payments p where p.season_id = so.season_id and p.owner_id = so.owner_id and p.kind = 'payment_in'), 0)
@@ -3756,7 +3757,7 @@ create view public.v_my_balance with (security_invoker=true) as
                   WHERE p.season_id = t.season_id AND p.owner_id = t.owner_id AND p.kind = 'payout'::ledger_kind), 0::numeric) AS winnings_owed
            FROM v_owner_season_totals t
              JOIN seasons s ON s.id = t.season_id
-          WHERE t.owner_id = auth.uid() OR has_perm('payments'::text)) x;
+          WHERE t.owner_id = auth.uid() OR has_perm('payments'::text) OR s.league_id IN ( SELECT my_view_leagues('payments'::text) AS my_view_leagues)) x;
 
 create view public.v_recap_drivers with (security_invoker=true) as
  SELECT x.season_id,

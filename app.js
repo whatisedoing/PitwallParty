@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -62,14 +62,25 @@ function countdown(iso) {
 /* ---------- permissions ---------- */
 const hrsLabel = h => h === 1 ? '1 hour' : h % 24 === 0 ? h / 24 + (h === 24 ? ' day' : ' days') : h + ' hours';
 /* admin powers belong to the league you are viewing (the principal admin has them everywhere) */
+/* "Preview as a group": the app acts as if you had that group's privileges, and nothing can be saved */
+const isPrin = () => !!S.me && S.me.is_principal && !S.preview;
+const isAdm = () => !!S.me && (S.preview ? (S.preview.scope === 'app' && PERMS.every(([k]) => S.preview.perms[k] === 'edit')) : !!S.me.is_admin);
+function guardClient(real) {
+  const stop = () => Promise.resolve({ data: null, error: { message: 'Preview only: nothing was saved.' } });
+  const okRpc = /^(get_|admin_user_directory$|pick_counts$|autopilot_status$)/;
+  return new Proxy(real, { get(t, k) {
+    if (k === 'rpc') return (n, a, o) => okRpc.test(n) ? t.rpc(n, a, o) : stop();
+    if (k === 'from') return tb => new Proxy(t.from(tb), { get(b, m) { return ['insert', 'update', 'upsert', 'delete'].includes(m) ? stop : (typeof b[m] === 'function' ? b[m].bind(b) : b[m]); } });
+    const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; } });
+}
 const permHas = (list, p, view) => (list || []).includes(p) || (!!view && (list || []).includes('view:' + p));
 const appPerm = (p, view) => !!S.me && !!S.me.group_id && !S.league?.is_test && (!!S.me.is_admin || permHas(S.me.permissions, p, view));
-const permCheck = (p, view) => !!S.me && (S.me.is_principal || (S.lmLoaded
+const permCheck = (p, view) => !!S.me && (S.preview ? (S.preview.perms[p] === 'edit' || (!!view && S.preview.perms[p] === 'view')) : S.me.is_principal || (S.lmLoaded
   ? (!!S.lm && ((S.lm.role === 'admin' && !S.lm.group_id) || permHas(S.lm.permissions, p, view))) || appPerm(p, view)
   : (S.me.is_admin || permHas(S.me.permissions, p, view))));
 const can = p => permCheck(p, false);          // may change things
 const canView = p => permCheck(p, true);       // may look (view-only or full)
-const anyAdmin = () => !!S.me && (S.me.is_principal || PERMS.some(([k]) => canView(k)));
+const anyAdmin = () => !!S.me && (isPrin() || PERMS.some(([k]) => canView(k)));
 
 /* ---------- "new league leader" banner ---------- */
 /* per-account "seen" flags (spoiler reveals, leader banner) and the notification inbox */
@@ -294,6 +305,7 @@ async function render() {
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.6-3.6 3.5-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg></a></div>
       ${S.league?.is_test ? '<div style="background:var(--amber);color:#111;text-align:center;font-weight:700;font-size:13px;padding:6px 10px">PRACTICE LEAGUE · nothing here is real. No emails or notifications are sent.</div>' : ''}
+      ${S.preview ? `<div style="position:sticky;top:0;z-index:30;background:#7aa2d6;color:#111;font-size:13px;padding:7px 12px;display:flex;gap:10px;align-items:center;justify-content:space-between"><span><b>PREVIEW</b> · seeing the app as <b>${esc(S.preview.name)}</b> (${S.preview.scope === 'app' ? 'all leagues' : esc(S.league?.name || 'this league')}). Nothing you do here is saved.</span><button class="btn small" data-act="exitPreview" style="min-height:32px;white-space:nowrap">Exit preview</button></div>` : ''}
       <main>${body}</main>
       <nav class="tabs" aria-label="Main">${tabs.map(([k, l]) => `<a href="#/${k}" class="${S.tab === k ? 'on' : ''}">${svg(k)}${l}</a>`).join('')}</nav>`;
     tick(); initSortables(); applyViewOnly(); if (S.tab === 'profile') initPush();
@@ -571,7 +583,7 @@ function profileView() {
 /* ---------- admin ---------- */
 async function adminView() {
   const tabList = [['owners', 'Owners'], ['users', 'Users'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']]
-    .filter(([k]) => canView(ADMIN_TAB_PERM[k])).concat(S.me.is_principal ? [['leagues', 'Leagues']] : []).concat(S.me.is_admin ? [['backup', 'Backup']] : []);
+    .filter(([k]) => canView(ADMIN_TAB_PERM[k])).concat(isPrin() ? [['leagues', 'Leagues']] : []).concat(isAdm() ? [['backup', 'Backup']] : []);
   if (!tabList.some(([k]) => k === S.adminTab) && tabList.length) S.adminTab = tabList[0][0];
   const t = S.adminTab;
   const seg = `<div class="seg" style="gap:2px">${tabList.map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
@@ -584,7 +596,7 @@ async function adminView() {
     body = `<div class="card plain"><div class="muted">Part of this page is not available with view-only access.</div></div>`;
   }
   if (viewOnly) body = `<div data-viewonly="1"><div class="msg">View only: you can look at this page, but not change anything on it.</div>${body}</div>`;
-  const stale = S.me.is_admin && t !== 'backup' && (!S.lastBackup || (Date.now() - new Date(S.lastBackup)) > 14 * 864e5);
+  const stale = isAdm() && t !== 'backup' && (!S.lastBackup || (Date.now() - new Date(S.lastBackup)) > 14 * 864e5);
   const nudge = stale ? `<a href="#/admin/backup" class="msg" style="display:block;text-decoration:none;color:var(--text)">${S.lastBackup ? 'No backup for over 2 weeks.' : 'No backup has been downloaded yet.'} <b>Back up now →</b></a>` : '';
   return seg + nudge + body;
 }
@@ -648,7 +660,7 @@ async function fetchBackup() {
   S.lastBackup = new Date().toISOString(); return r.data;
 }
 async function backupAdmin() {
-  if (!S.me.is_admin) return `<div class="card plain muted">Only the main admin can use backups.</div>`;
+  if (!isAdm()) return `<div class="card plain muted">Only the main admin can use backups.</div>`;
   await loadHs();
   const lb = S.lastBackup ? new Date(S.lastBackup) : null;
   const days = lb ? Math.floor((Date.now() - lb) / 864e5) : null;
@@ -695,7 +707,7 @@ async function alertsAdmin() {
       <div class="field"><label for="an-b">Message</label><textarea class="inp" id="an-b" name="body" rows="4" maxlength="500" placeholder="Keep it short. Up to 500 characters." required></textarea></div>
       <button class="btn" type="submit">Send to all owners</button></form>
     ${anLog ? `<div class="small muted" style="margin-top:4px">Recent announcements</div>${anLog}` : ''}</div>`;
-  if (!(S.me.is_principal || S.me.is_admin)) return `${annCard}${S.guideCard}`;
+  if (!(isPrin() || isAdm())) return `${annCard}${S.guideCard}`;
   return `${annCard}${S.guideCard}<div class="card plain"><div class="h2">Pick reminders</div>
     <div class="muted small">Every 5 minutes the app checks each open race. Owners who haven't made all their picks get a reminder at each time below. If a time has already passed when the sheet opens, they get just the closest one. Owners can choose their own times in Profile &amp; settings; these are the default for anyone who hasn't.</div>
     <form data-form="alerts" style="display:flex;flex-direction:column;gap:12px">
@@ -721,7 +733,7 @@ async function ownersAdmin() {
   for (const r of [pr0, inv0, so, lmq]) if (r.error) throw r.error;
   /* only this league's people (the principal admin also sees accounts still waiting for approval) */
   const inLg = new Set((lmq.data || []).map(x => x.user_id));
-  const pr = { data: pr0.data.filter(p => inLg.has(p.user_id) || (!p.approved && S.me.is_principal)) };
+  const pr = { data: pr0.data.filter(p => inLg.has(p.user_id) || (!p.approved && isPrin())) };
   const inv = { data: inv0.data.filter(i => (i.league_id || 1) === (S.leagueId || 1)) };
   S.peopleCache = pr.data;
   const inSeason = new Set(so.data.map(r => r.owner_id));
@@ -737,7 +749,7 @@ async function ownersAdmin() {
         <button class="btn small ghost" data-act="renameOwner" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Rename</button>
         ${me || ph || p.is_principal ? '' : `<button class="btn small ghost" data-act="removeFromLeague" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Remove from league</button>`}
         ${ph ? `<button class="btn small ghost" data-act="mergePh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Merge into…</button><button class="btn small danger" data-act="delPh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Delete</button>` : ''}
-        ${me || ph || !(S.me.is_principal || S.me.is_admin) ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
+        ${me || ph || !(isPrin() || isAdm()) ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
         ${canView('users') && !me && !ph && !p.is_principal ? `<a class="btn small ghost" href="#/admin/users" style="text-decoration:none">Groups</a>` : ''}
       </div></div>`;
   }).join('');
@@ -769,7 +781,12 @@ async function usersAdmin() {
   const [dr, gr] = await Promise.all([S.sb.rpc('admin_user_directory'), S.sb.from('privilege_groups').select('*').order('id')]);
   if (dr.error) return `<div class="card plain"><div class="msg err">${esc(dr.error.message)}</div><div class="small muted">If this says a function does not exist, run the v0.27 database step.</div></div>`;
   if (gr.error) throw gr.error;
-  const D = dr.data, G = gr.data; S.userDir = D; S.groups = G;
+  let D = dr.data; const G = gr.data;
+  if (S.preview) { const pv = S.preview, ed = pv.perms.users === 'edit', lid = S.league?.id;
+    D = { ...D, principal: false, can_assign_app: ed && pv.scope === 'app',
+      leagues: D.leagues.filter(l => pv.scope === 'app' || l.id === lid).map(l => ({ ...l, can_assign: ed })),
+      users: pv.scope === 'app' ? D.users : D.users.filter(u => (u.leagues || []).some(l => l.league_id === lid)) }; }
+  S.userDir = D; S.groups = G;
   const gname = id => G.find(g => g.id === id)?.name || 'Individual privileges';
   const f = S.uf || (S.uf = { league: '', year: '', group: '', q: '' });
   const match = u => {
@@ -795,7 +812,7 @@ async function usersAdmin() {
   const pr = D.users.find(u => u.is_principal);
   const countIn = g => D.users.reduce((n, u) => n + (u.app_group === g.id ? 1 : 0) + (u.leagues || []).filter(l => l.group_id === g.id).length, 0);
   const groupCards = G.map(g => `<div class="item"><div class="head"><div style="min-width:0"><b>${esc(g.name)}</b> <span class="pill grey">${g.scope === 'app' ? 'ALL LEAGUES' : 'PER LEAGUE'}</span>
-      <div class="small muted">${esc(g.description)}</div></div>${D.principal ? `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}">Edit</button>` : `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}" data-keep="1">View</button>`}</div>
+      <div class="small muted">${esc(g.description)}</div></div><div style="display:flex;gap:6px">${isPrin() ? `<button class="btn small ghost" data-act="previewGroup" data-id="${g.id}" data-keep="1">Preview</button>` : ''}${D.principal ? `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}">Edit</button>` : `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}" data-keep="1">View</button>`}</div></div>
       <div style="margin-top:4px">${groupSummary(g)}<div class="small muted">${countIn(g)} assigned</div></div></div>`).join('');
   const opt = (v, l, sel) => `<option value="${v}" ${String(sel) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
   return `<div class="card plain"><div class="h2">Principal admin</div>
@@ -1557,7 +1574,7 @@ function payRow(p, i, admin) {
 
 /* ---------- leagues (principal admin) ---------- */
 async function leaguesAdmin() {
-  if (!S.me.is_principal) return `<div class="card plain"><div class="muted">Only the principal admin manages leagues.</div></div>`;
+  if (!isPrin()) return `<div class="card plain"><div class="muted">Only the principal admin manages leagues.</div></div>`;
   const [lg, mem, pf] = await Promise.all([S.sb.from('leagues').select('id,name,admin_email,created_at,is_test').order('id'), S.sb.from('league_members').select('league_id,user_id,role'), S.sb.from('profiles').select('user_id,display_name').eq('approved', true).order('display_name')]);
   if (lg.error) return `<div class="card plain"><div class="msg err">${esc(lg.error.message)}</div><div class="small muted">If this mentions a missing table, run the v0.20 migration first.</div></div>`;
   const cnt = id => (mem.data || []).filter(m => m.league_id === id).length;
@@ -2041,6 +2058,18 @@ const act = {
     if (!confirm(`Delete the group "${g.name}"? Everyone in it moves to User (or loses the app-wide group).`)) return;
     const r = await run(() => S.sb.rpc('delete_privilege_group', { p_id: g.id }), 'Group deleted.'); if (r) { closeDialog(); render(); }
   },
+  previewGroup(el) {
+    const g = (S.groups || []).find(x => x.id === +el.dataset.id); if (!g) return;
+    dialog(`<form data-form="previewgo" data-id="${g.id}" style="display:flex;flex-direction:column;gap:10px">
+      <div class="h2">Preview as ${esc(g.name)}</div>
+      <div class="msg">You will see the menus, pages and buttons this group gets. Pages set to view only are locked. <b>Nothing you do in the preview is saved.</b></div>
+      <div class="small muted">The numbers and names on screen are the real ones. In real life ${g.scope === 'league' ? 'this group only ever sees the league they belong to' : 'this group sees every league'}, and the preview cannot hide data you can already see. Use the Exit preview bar at the top to come back.</div>
+      <div class="rowbtns"><button class="btn" type="submit">Start preview</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+  },
+  exitPreview() {
+    if (S.sbReal) S.sb = S.sbReal; S.sbReal = null; S.preview = null; QC.clear();
+    location.hash = '#/admin/users'; render();
+  },
   xferStart() {
     const D = S.userDir; const cands = (D?.users || []).filter(u => u.approved && !u.is_placeholder && !u.is_principal && u.email);
     if (!cands.length) { flash('There is nobody with a real account to transfer to.', 'err'); return; }
@@ -2233,7 +2262,7 @@ const act = {
   chartHi(el) { S.chart.hi = S.chart.hi === el.dataset.id ? null : el.dataset.id; const b = $('#chartbox'); if (b) b.innerHTML = chartHtml(); },
   async menu() {
     const dr = $('#drawer'); let mine = S.seasons;
-    if (!can('settings') && !S.me.is_admin) {
+    if (!can('settings') && !isAdm()) {
       const so = await S.sb.from('season_owners').select('season_id').eq('owner_id', S.me.user_id);
       const ids = new Set((so.data || []).map(x => x.season_id)); const sub = S.seasons.filter(x => ids.has(x.id) || x.id === S.season?.id); if (sub.length) mine = sub;
     }
@@ -2356,6 +2385,12 @@ const forms = {
   },
   async addph(f) {
     await run(() => S.sb.rpc('create_placeholder_owner', { p_name: new FormData(f).get('name'), p_season_id: S.season?.id ?? null }), 'Placeholder added.'); render();
+  },
+  previewgo(f) {
+    const g = (S.groups || []).find(x => x.id === +f.dataset.id); if (!g) return;
+    closeDialog(); S.sbReal = S.sbReal || S.sb; S.sb = guardClient(S.sbReal);
+    S.preview = { id: g.id, name: g.name, scope: g.scope, perms: { ...(g.perms || {}) } };
+    S.adminTab = null; location.hash = anyAdmin() ? '#/admin' : '#/home'; render();
   },
   async mergeph(f) {
     await run(() => S.sb.rpc('merge_placeholder', { p_placeholder: f.dataset.id, p_real: new FormData(f).get('to') }), 'Merged. Everything moved to the real account.');
