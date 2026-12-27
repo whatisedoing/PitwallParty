@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -788,6 +788,11 @@ async function usersAdmin() {
       users: pv.scope === 'app' ? D.users : D.users.filter(u => (u.leagues || []).some(l => l.league_id === lid)) }; }
   S.userDir = D; S.groups = G;
   const gname = id => G.find(g => g.id === id)?.name || 'Individual privileges';
+  /* each group gets its own colour: Co-Admin purple, League Admin blue, User grey, any other group from a small palette */
+  const PAL = ['#4fc3b0', '#e0a458', '#e07fa9', '#a3c45a'];
+  const gcol = id => { const g = G.find(x => x.id === id); if (!g) return null; if (g.name === 'Co-Admin') return '#b58de0'; if (g.name === 'League Admin') return '#5aa9e6'; if (g.name === 'User') return null; return PAL[g.id % PAL.length]; };
+  const gpill = id => { const c = gcol(id); return c ? `<span class="pill" style="background:${c};color:#111">${esc(gname(id))}</span>` : `<span class="pill grey">${esc(gname(id))}</span>`; };
+  const ypills = ys => (ys || []).map(y => `<span class="pill" style="background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--line);font-weight:600;padding:2px 8px">${y}</span>`).join(' ');
   const f = S.uf || (S.uf = { league: '', year: '', group: '', q: '' });
   const match = u => {
     if (f.q && !((u.display_name || '') + ' ' + (u.email || '')).toLowerCase().includes(f.q.trim().toLowerCase())) return false;
@@ -802,18 +807,21 @@ async function usersAdmin() {
   const canAny = D.can_assign_app || D.leagues.some(l => l.can_assign);
   const row = (u, i) => {
     const me = u.user_id === S.me.user_id;
-    const badges = [u.is_principal ? '<span class="pill">PRINCIPAL ADMIN</span>' : '', u.app_group ? `<span class="pill grey">${esc(gname(u.app_group))}</span>` : '', u.is_placeholder ? '<span class="pill grey">PLACEHOLDER</span>' : '', u.approved ? '' : '<span class="pill red">BLOCKED</span>'].filter(Boolean).join(' ');
+    const badges = [u.is_principal ? '<span class="pill">PRINCIPAL ADMIN</span>' : '', u.app_group ? gpill(u.app_group) : '', u.is_placeholder ? '<span class="pill grey">PLACEHOLDER</span>' : '', u.approved ? '' : '<span class="pill red">BLOCKED</span>'].filter(Boolean).join(' ');
     const lines = (u.leagues || []).filter(l => !f.league || String(l.league_id) === f.league)
-      .map(l => `<div class="small muted">${esc(l.league)} · <b>${esc(gname(l.group_id))}</b>${(l.years || []).length ? ' · ' + l.years.join(', ') : ''}</div>`).join('');
+      .map(l => `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px"><b class="small">${esc(l.league)}</b>${gpill(l.group_id)}${ypills(l.years)}</div>`).join('');
     const manage = canAny && !u.is_principal && !u.is_placeholder && !me ? `<button class="btn small ghost" data-act="manageUser" data-id="${u.user_id}">Manage</button>` : '';
     return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div style="min-width:0"><b>${esc(u.display_name)}</b> ${me ? '<span class="muted small">(you)</span>' : ''} ${badges}
-      ${u.email ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>` : ''}${lines || '<div class="small muted">Not in a league</div>'}</div>${manage}</div></div>`;
+      ${u.email ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>` : ''}${u.app_group ? '<div class="small muted" style="margin-top:6px">All leagues</div>' : ''}${lines || '<div class="small muted" style="margin-top:6px">Not in a league</div>'}</div>${manage}</div></div>`;
   };
   const pr = D.users.find(u => u.is_principal);
   const countIn = g => D.users.reduce((n, u) => n + (u.app_group === g.id ? 1 : 0) + (u.leagues || []).filter(l => l.group_id === g.id).length, 0);
+  const membersOf = g => D.users.flatMap(u => [].concat(u.app_group === g.id ? [{ u, ctx: 'All leagues', years: [] }] : [], (u.leagues || []).filter(l => l.group_id === g.id).map(l => ({ u, ctx: l.league, years: l.years })))).sort((a, b) => (a.u.display_name || '').localeCompare(b.u.display_name || ''));
+  const memberList = g => { const m = membersOf(g); return m.length ? m.map(x => `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 0;border-top:1px solid var(--line)"><b class="small">${esc(x.u.display_name)}</b>${x.u.is_placeholder ? '<span class="pill grey">PLACEHOLDER</span>' : ''}${x.u.approved ? '' : '<span class="pill red">BLOCKED</span>'}<span class="small muted">${esc(x.ctx)}</span>${ypills(x.years)}</div>`).join('') : '<div class="small muted" style="padding:6px 0">Nobody is in this group yet.</div>'; };
   const groupCards = G.map(g => `<div class="item"><div class="head"><div style="min-width:0"><b>${esc(g.name)}</b> <span class="pill grey">${g.scope === 'app' ? 'ALL LEAGUES' : 'PER LEAGUE'}</span>
       <div class="small muted">${esc(g.description)}</div></div><div style="display:flex;gap:6px">${isPrin() ? `<button class="btn small ghost" data-act="previewGroup" data-id="${g.id}" data-keep="1">Preview</button>` : ''}${D.principal ? `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}">Edit</button>` : `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}" data-keep="1">View</button>`}</div></div>
-      <div style="margin-top:4px">${groupSummary(g)}<div class="small muted">${countIn(g)} assigned</div></div></div>`).join('');
+      <div style="margin-top:4px">${groupSummary(g)}<button type="button" class="ghost" data-act="toggleGroupUsers" data-id="${g.id}" data-keep="1" aria-expanded="${S.ugOpen?.[g.id] ? 'true' : 'false'}" style="background:none;border:0;padding:8px 0;color:var(--text);font-size:13px;text-decoration:underline dotted;cursor:pointer">${countIn(g)} assigned <span aria-hidden="true">${S.ugOpen?.[g.id] ? '▴' : '▾'}</span></button>
+        <div id="gu-${g.id}" style="display:${S.ugOpen?.[g.id] ? 'block' : 'none'}">${memberList(g)}</div></div></div>`).join('');
   const opt = (v, l, sel) => `<option value="${v}" ${String(sel) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
   return `<div class="card plain"><div class="h2">Principal admin</div>
       <div class="small muted"><b>${esc(pr?.display_name || 'Not found')}</b> always has full access to everything. No other admin can remove, block or limit the principal admin.</div>
@@ -2057,6 +2065,12 @@ const act = {
     const g = (S.groups || []).find(x => x.id === +el.dataset.id); if (!g) return;
     if (!confirm(`Delete the group "${g.name}"? Everyone in it moves to User (or loses the app-wide group).`)) return;
     const r = await run(() => S.sb.rpc('delete_privilege_group', { p_id: g.id }), 'Group deleted.'); if (r) { closeDialog(); render(); }
+  },
+  toggleGroupUsers(el) {
+    const id = el.dataset.id; S.ugOpen = S.ugOpen || {}; S.ugOpen[id] = !S.ugOpen[id];
+    const box = document.getElementById('gu-' + id); if (box) box.style.display = S.ugOpen[id] ? 'block' : 'none';
+    el.setAttribute('aria-expanded', S.ugOpen[id] ? 'true' : 'false');
+    const car = el.querySelector('span'); if (car) car.textContent = S.ugOpen[id] ? '▴' : '▾';
   },
   previewGroup(el) {
     const g = (S.groups || []).find(x => x.id === +el.dataset.id); if (!g) return;
