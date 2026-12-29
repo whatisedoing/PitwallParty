@@ -13,6 +13,10 @@ jobs:
           URL: ${{ secrets.SUPABASE_URL }}
           KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          curl -fsS -X POST "$URL/rest/v1/rpc/ping" \
+          # --fail-with-body prints the server's reply when the call fails, so the log says why
+          reply=$(curl -sS --fail-with-body --retry 3 --retry-delay 10 -X POST "$URL/rest/v1/rpc/ping" \
             -H "apikey: $KEY" -H "Authorization: Bearer $KEY" \
-            -H "Content-Type: application/json" -d '{}'
+            -H "Content-Type: application/json" -d '{}')
+          echo "Reply: $reply"
+          # The function answers "ok". Anything else counts as a failure.
+          [ "$reply" = '"ok"' ] || { echo "Unexpected reply from the database"; exit 1; }

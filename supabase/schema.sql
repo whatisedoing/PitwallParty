@@ -4867,6 +4867,7 @@ grant execute on function public.picks_guard() to authenticated;
 grant execute on function public.picks_guard() to service_role;
 
 revoke all on function public.ping() from public, anon, authenticated, service_role;
+grant execute on function public.ping() to anon;   -- the weekly keep-awake workflow calls it with the public key
 grant execute on function public.ping() to authenticated;
 grant execute on function public.ping() to service_role;
 
