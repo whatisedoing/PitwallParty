@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -1595,7 +1595,7 @@ async function leaguesAdmin() {
       ${S.season ? '<button class="btn" data-act="createPractice">Create practice league</button>' : ''}`}</div>`;
   return practiceCard + `<div class="card plain"><div class="h2">Leagues</div><div class="small muted">Only you can create leagues. If the admin you name doesn't have an account yet, they're invited automatically and become the league's admin when they sign up with that email. Their league emails will reply to that address. After creating the league, tap Open to set up its first season.</div>
     <div class="list">${lg.data.map((l, i) => { const nmOf = id => (pf.data || []).find(p => p.user_id === id)?.display_name || '?';
-      return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · replies to ' + esc(l.admin_email) : ''}</div></div>${l.is_test ? '<span class="pill grey">PRACTICE</span> ' : ''}${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : `<button class="btn small" data-act="openLeague" data-id="${l.id}">Open</button>`}</div>
+      return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div><b>${esc(l.name)}</b><div class="small muted">${cnt(l.id)} members${l.admin_email ? ' · replies to ' + esc(l.admin_email) : ''}</div></div>${l.is_test ? '<span class="pill grey">PRACTICE</span> ' : ''}<span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" data-act="renameLeague" data-id="${l.id}" data-name="${esc(l.name)}">Rename</button>${l.id === S.leagueId ? '<span class="pill green">VIEWING</span>' : `<button class="btn small" data-act="openLeague" data-id="${l.id}">Open</button>`}</span></div>
       <details style="margin-top:6px"><summary class="small muted" style="cursor:pointer">People in this league</summary>${(mem.data || []).filter(m => m.league_id === l.id).map(m => `<div style="display:flex;align-items:center;gap:6px;justify-content:space-between;padding:4px 0;border-top:1px solid var(--line)"><span>${esc(nmOf(m.user_id))} <span class="pill ${m.role === 'admin' ? '' : 'grey'}">${m.role === 'admin' ? 'ADMIN' : 'MEMBER'}</span></span>
         <span style="display:flex;gap:6px"><button class="btn small ghost" data-act="setLeagueRole" data-league="${l.id}" data-user="${m.user_id}" data-role="${m.role === 'admin' ? 'member' : 'admin'}">${m.role === 'admin' ? 'Make member' : 'Make admin'}</button>${m.user_id === S.me.user_id ? '' : `<button class="btn small ghost" data-act="dropLeagueMember" data-league="${l.id}" data-user="${m.user_id}" aria-label="Remove">✕</button>`}</span></div>`).join('')}</details></div>`; }).join('')}</div></div>
     <div class="card plain"><div class="h2">Add someone to a league</div><div class="small muted">They need an account first. League admins can run that league's races, picks, results and money. Members just play.</div>
@@ -2005,6 +2005,14 @@ const act = {
     await run(() => S.sb.rpc('remove_league_member', { p_league: S.leagueId || 1, p_user: el.dataset.id }), 'Removed.'); render();
   },
   async openLeague(el) { act.pickLeague(el); },
+  renameLeague(el) {
+    dialog(`<form data-form="renameleague" data-id="${+el.dataset.id}" style="display:flex;flex-direction:column;gap:12px">
+      <div class="h2">Rename league</div>
+      <div class="field"><label for="rl-n">League name</label><input class="inp" id="rl-n" name="name" required maxlength="60" value="${esc(el.dataset.name)}"></div>
+      <div class="small muted">Only the name changes. Members, seasons, picks and money stay as they are.</div>
+      <div class="rowbtns"><button class="btn" type="submit">Save name</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+    setTimeout(() => { const i = document.getElementById('rl-n'); if (i) { i.focus(); i.select(); } }, 50);
+  },
   async createPractice() {
     const r = await run(() => S.sb.rpc('create_practice_league', { p_source_season: S.season.id }), 'Practice league created.');
     if (r) { S.seasonsLoaded = false; await loadSeason(true); render(); }
@@ -2592,6 +2600,12 @@ const forms = {
     const d = new FormData(f);
     const r = await run(() => S.sb.rpc('add_league_member', { p_league: +d.get('league'), p_user: d.get('user'), p_role: d.get('role') }), 'Added.');
     if (r) render();
+  },
+  async renameleague(f) {
+    const d = new FormData(f), name = String(d.get('name') || '').trim();
+    if (!name) { flash('Give the league a name.', 'err'); return; }
+    const r = await run(() => S.sb.rpc('rename_league', { p_league: +f.dataset.id, p_name: name }), 'League renamed.');
+    if (r) { closeDialog(); await loadSeason(true); render(); }
   },
   async newleague(f) {
     const d = new FormData(f);

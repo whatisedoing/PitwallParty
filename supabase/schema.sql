@@ -5042,3 +5042,22 @@ select cron.schedule('f1-housekeeping', '17 4 * * *', '
 ');
 
 select cron.schedule('f1-reminders', '*/5 * * * *', 'select reminders_core()');
+
+CREATE OR REPLACE FUNCTION public.rename_league(p_league integer, p_name text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare v_name text := trim(coalesce(p_name, ''));
+begin
+  if not is_principal() then raise exception 'Only the principal admin can rename leagues'; end if;
+  if v_name = '' then raise exception 'Give the league a name'; end if;
+  if char_length(v_name) > 60 then raise exception 'The name can be at most 60 characters'; end if;
+  if exists (select 1 from leagues where id <> p_league and lower(name) = lower(v_name)) then raise exception 'Another league already has that name'; end if;
+  update leagues set name = v_name where id = p_league;
+  if not found then raise exception 'League not found'; end if;
+end $function$;
+
+revoke all on function public.rename_league(integer, text) from public, anon, authenticated, service_role;
+grant execute on function public.rename_league(integer, text) to authenticated;
