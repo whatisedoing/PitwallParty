@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -853,7 +853,7 @@ async function seasonAdmin() {
   const pot = pc.data;
   const potTxt = !pot ? 'No races yet' : pot.ok ? `Pots add up to 100% across ${pot.races} races ✓` : `Pots total ${Number(pot.total_pct).toFixed(4)}% across ${pot.races} races`;
   const mins = (() => { const v = String(s.pick_deadline_before_fp1 || '00:00:00'); const m = v.match(/(\d+):(\d+)/); return m ? (+m[1]) * 60 + (+m[2]) : 0; })();
-  const pod = [0, 1, 2].map(i => (s.podium_prizes || [])[i] ?? '');
+  const pod = (s.podium_prizes && s.podium_prizes.length) ? s.podium_prizes : [60, 30, 10];
   const mults = (s.multipliers && s.multipliers.length) ? s.multipliers : [];
   await loadRaces();
   const unplayed = S.races.filter(r => ['scheduled', 'open', 'locked', 'results_pending'].includes(r.status));
@@ -882,7 +882,10 @@ async function seasonAdmin() {
     <form data-form="season" style="display:flex;flex-direction:column;gap:14px">
       <div class="frow"><div class="field"><label for="s-buy">Buy-in ($)</label><input class="inp s4" id="s-buy" name="buy_in" type="number" step="0.01" inputmode="decimal" value="${s.buy_in}"></div>
         <div class="field"><label for="s-pk">Picks each</label><input class="inp s2" id="s-pk" name="picks" type="number" min="1" max="10" inputmode="numeric" value="${s.picks_per_owner}"></div></div>
-      <div class="field"><span class="lbl">Podium prizes ($)</span><div class="frow">${['1st', '2nd', '3rd'].map((l, i) => `<div class="field"><label for="s-pod${i}">${l}</label><input class="inp s3" id="s-pod${i}" name="pod${i}" type="number" step="0.01" inputmode="decimal" value="${pod[i]}"></div>`).join('')}</div></div>
+      <div class="field"><div class="split" style="align-items:center"><span class="lbl">Season prizes by place ($)</span><span class="mono small muted" id="podcount">${pod.length} ${pod.length === 1 ? 'place' : 'places'}</span></div>
+        <div class="mgrid" id="podgrid" style="grid-template-columns:repeat(auto-fill,minmax(84px,1fr))">${pod.map((v, i) => podCell(i + 1, v)).join('')}</div>
+        <div class="rowbtns"><button type="button" class="btn small ghost" data-act="addPod">+ Add place</button><button type="button" class="btn small ghost" data-act="delPod">− Remove last</button></div>
+        <div class="small muted">Prizes are paid to the top finishers at the end of the season. Ties split the prizes of the places they share. What is left of the purse is divided between the race pots.</div></div>
       <div class="field"><span class="lbl">Race pot size (% of the purse)</span><div class="frow"><div class="field"><label for="s-min">Min</label><input class="inp s3" id="s-min" name="pmin" type="number" step="0.01" inputmode="decimal" value="${s.pot_min_pct}"></div>
         <div class="field"><label for="s-max">Max</label><input class="inp s3" id="s-max" name="pmax" type="number" step="0.01" inputmode="decimal" value="${s.pot_max_pct}"></div>
         <div class="field"><label for="s-step">Rounding</label><select class="inp s4" id="s-step" name="pstep">${[['1', 'Whole %'], ['0.5', '0.5 %'], ['0.25', '0.25 %'], ['0.01', '0.01 %']].map(([v, l]) => `<option value="${v}" ${Number(s.pot_step) === Number(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div></div>
@@ -906,6 +909,8 @@ async function seasonAdmin() {
     ${unplayed.length ? `<div class="card plain"><div class="h2">Cancel the season</div><div class="muted small">Stops every race that hasn't been finalized. You'll be asked what happens to the money in those pots.</div>
       <button class="btn danger" data-act="cancelSeason">Cancel ${s.year} season…</button></div>` : ''}`;
 }
+const ordN = i => i + (['th', 'st', 'nd', 'rd'][(i % 100 >> 3 ^ 1 && i % 10 < 4) ? i % 10 : 0]);
+const podCell = (n, v) => `<label class="mcell"><span>${ordN(n)}</span><input class="inp" name="pod" type="number" step="0.01" min="0" inputmode="decimal" value="${v}" aria-label="Prize for ${ordN(n)} place"></label>`;
 const multCell = (n, v) => `<label class="mcell"><span>${n}</span><input class="inp" name="m" type="number" step="0.1" min="0" inputmode="decimal" value="${v}" aria-label="Multiplier for row ${n}"></label>`;
 
 async function scheduleAdmin() {
@@ -1481,7 +1486,7 @@ async function rulesView() {
       <p>Each race's pot is shared out in proportion to points: your cut is <b>your points ÷ everyone's points</b> that race.${potEx ? ` For example, a 4% pot is about <b>$${potEx.toFixed(2)}</b>.` : ''}</p>
       <p>The Standings tab keeps a running total of everyone's winnings. Totals may be rounded to the nearest dollar when the season is settled.</p>`)
     + sect('Season prizes', `<p>$${podTotal} is put aside for the owners with the most winnings at the end of the season:</p>
-      ${chips(pods.filter(p => p > 0), (p, i) => chip(ord(i + 1), '$' + p))}
+      ${chips(pods.map((p, i) => [p, i]).filter(x => x[0] > 0), x => chip(ord(x[1] + 1), '$' + x[0]))}
       <p><b>Ties:</b> if owners finish with exactly the same winnings, they split the prizes of the places they occupy between them. Two owners tied for 2nd, for example, share the 2nd and 3rd prizes equally.</p>`)
     + sect('If races or the season are cancelled', `<p><b>A race is cancelled:</b> its pot is shared out evenly between the remaining races.</p>
       <p><b>The season is cancelled:</b> the pots of the races not yet run are added up and divided evenly among all owners. Owners also keep what they have already won in earlier races.</p>`)
@@ -2216,6 +2221,8 @@ const act = {
   },
   nudgeLater() { localStorage.setItem('pushNudge', '1'); render(); },
   async dismissNotice(el) { await run(() => S.sb.from('app_notices').update({ dismissed: true }).eq('id', el.dataset.id)); render(); },
+  addPod() { const g = $('#podgrid'); const n = g.children.length + 1; g.insertAdjacentHTML('beforeend', podCell(n, 0)); $('#podcount').textContent = n + ' places'; g.lastElementChild.querySelector('input').focus(); },
+  delPod() { const g = $('#podgrid'); if (g.children.length <= 1) return; g.lastElementChild.remove(); $('#podcount').textContent = g.children.length === 1 ? '1 place' : g.children.length + ' places'; },
   addMult() { const g = $('#multgrid'); const n = g.children.length + 1; const last = g.lastElementChild?.querySelector('input')?.value || '1.0'; g.insertAdjacentHTML('beforeend', multCell(n, last)); $('#multcount').textContent = n + ' rows'; },
   delMult() { const g = $('#multgrid'); if (g.children.length <= 1) return; g.lastElementChild.remove(); $('#multcount').textContent = g.children.length + ' rows'; },
   editDriver(el) {
@@ -2560,9 +2567,11 @@ const forms = {
   async season(f) {
     const d = new FormData(f); const s = S.season;
     const mult = d.getAll('m').map(v => Number(v));
+    const pods = d.getAll('pod').map(v => Number(v) || 0);
+    if (!pods.length || pods.some(v => v < 0)) { flash('Every prize needs an amount of 0 or more.', 'err'); return render(); }
     if (!mult.length || mult.some(v => isNaN(v) || v < 0)) { flash('Every multiplier needs a number.', 'err'); return render(); }
     const patch = {
-      buy_in: +d.get('buy_in'), picks_per_owner: +d.get('picks'), podium_prizes: [0, 1, 2].map(i => Number(d.get('pod' + i)) || 0),
+      buy_in: +d.get('buy_in'), picks_per_owner: +d.get('picks'), podium_prizes: d.getAll('pod').map(v => Number(v) || 0),
       pot_min_pct: +d.get('pmin'), pot_max_pct: +d.get('pmax'), pot_step: +d.get('pstep'), multipliers: mult, timezone: d.get('tz'),
       pick_deadline_before_fp1: `${+d.get('fpmin') || 0} minutes`,
       first_order: d.get('first_order') || 'last_season', review_sheets: d.has('rev_sheets'), review_results: d.has('rev_results')
