@@ -2869,7 +2869,9 @@ CREATE OR REPLACE FUNCTION public.trg_profile_default_league()
  SET search_path TO 'public'
 AS $function$
 begin
-  if new.approved and not exists (select 1 from league_members where user_id = new.user_id) then
+  if new.approved
+     and not exists (select 1 from league_members where user_id = new.user_id)
+     and not exists (select 1 from invites i join auth.users u on lower(u.email) = i.email where u.id = new.user_id) then
     insert into league_members (league_id, user_id, role) values (1, new.user_id, 'member') on conflict do nothing;
   end if;
   return new;
