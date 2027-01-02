@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -128,7 +128,7 @@ async function checkLeader() {
     if (S.me.spoiler_guard) { await loadRaces(); if (spoilerGate()) { S.leaderChecked = false; return; } }
     const tt = await loadTotals(S.season.id); const data = (tt.data || []).filter(r => r.season_rank === 1);
     if (!data || !data.length || !data.some(r => Number(r.earned) > 0)) return;
-    S.leaderGuess = data.map(r => r.display_name).join(' & ');
+    S.leaderGuess = data.map(r => tmName(r.owner_id, r.display_name)).join(' & ');
     const key = data.map(r => r.owner_id).sort().join(','), k = 'leader_' + S.season.id, prev = getFlag(k);
     if (prev !== key) await setFlag(k, key);
     if (prev && prev !== key) showLeaderBanner(S.leaderGuess);
@@ -183,6 +183,50 @@ async function qc(key, fn, ttl = 20000) {
   const hit = QC.get(key); if (hit && Date.now() - hit.t < ttl) return hit.v;
   const v = await fn(); if (v && !v.error) QC.set(key, { t: Date.now(), v }); return v;
 }
+/* ---------- Team Names and logos (per league; a league admin switches them on) ---------- */
+const teamsOn = () => !!S.league?.use_team_names;
+async function loadTeams() {
+  S.teams = {}; S.myTeams = {}; S.myLeagueIds = [];
+  try {
+    if (S.me) {
+      const [mm, mine] = await Promise.all([S.sb.from('league_members').select('league_id').eq('user_id', S.me.user_id), S.sb.from('league_teams').select('league_id,team_name,logo').eq('user_id', S.me.user_id)]);
+      S.myLeagueIds = (mm.data || []).map(x => x.league_id); (mine.data || []).forEach(t => { S.myTeams[t.league_id] = t; });
+    }
+    if (!teamsOn() || !S.leagueId) return;
+    const r = await qc('teams:' + S.leagueId, () => S.sb.from('league_teams').select('user_id,team_name,logo').eq('league_id', S.leagueId), 300000);
+    (r.data || []).forEach(t => { S.teams[t.user_id] = t; });
+  } catch (e) { /* team names are a nicety; never get in the way */ }
+}
+const tmName = (id, fb) => (teamsOn() && S.teams?.[id]?.team_name) || fb;
+/* round logo thumbnail (a soft circle with the first letter when no logo has been added yet) */
+const tmFace = (id, name, size = 26) => {
+  if (!teamsOn()) return '';
+  const t = S.teams?.[id], nm = (t?.team_name || name || '?').trim();
+  const inner = t?.logo ? `<img src="${esc(t.logo)}" alt="" style="display:block;width:100%;height:100%;object-fit:cover">` : `<span style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-weight:700;font-size:${Math.round(size * .45)}px;color:var(--mute)">${esc(nm.charAt(0).toUpperCase())}</span>`;
+  return `<span class="face" style="width:${size}px;height:${size}px;--tc:var(--line)" aria-hidden="true">${inner}</span>`;
+};
+/* preview in the team pop-up */
+function teamPreview() {
+  const box = $('#tm-prev'), v = $('#tm-logo')?.value || ''; if (!box) return;
+  box.innerHTML = v ? `<img src="${esc(v)}" alt="" style="display:block;width:100%;height:100%;object-fit:cover">` : `<span style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-size:12px;color:var(--mute);text-align:center;padding:6px">no logo</span>`;
+}
+/* cut a chosen picture into a small circle (centre crop) and return it as a small image address */
+async function circleLogo(file) {
+  const bmp = await new Promise((ok, no) => { const u = URL.createObjectURL(file), im = new Image(); im.onload = () => { URL.revokeObjectURL(u); ok(im); }; im.onerror = () => { URL.revokeObjectURL(u); no(new Error('That file could not be read as a picture.')); }; im.src = u; });
+  for (const px of [128, 96, 72]) {
+    const c = document.createElement('canvas'); c.width = c.height = px; const g = c.getContext('2d');
+    const side = Math.min(bmp.naturalWidth, bmp.naturalHeight), sx = (bmp.naturalWidth - side) / 2, sy = (bmp.naturalHeight - side) / 2;
+    g.beginPath(); g.arc(px / 2, px / 2, px / 2, 0, Math.PI * 2); g.closePath(); g.clip();
+    g.drawImage(bmp, sx, sy, side, side, 0, 0, px, px);
+    let url = c.toDataURL('image/webp', 0.85); if (!url.startsWith('data:image/webp')) url = c.toDataURL('image/png');
+    if (url.length <= 45000) return url;
+  }
+  throw new Error('That picture is too detailed to shrink small enough. Try a simpler one.');
+}
+/* a name cell: with Team Names on it gets the logo in front and the team name in place of the owner's name */
+const tmCell = (id, name, tag = '') => teamsOn()
+  ? `<span style="display:flex;align-items:center;gap:8px;min-width:0">${tmFace(id, name)}<span class="nm" style="min-width:0">${esc(tmName(id, name))}${tag}</span></span>`
+  : `<span class="nm">${esc(name)}${tag}</span>`;
 const loadTotals = sid => qc('tot:' + sid, () => S.sb.from('v_owner_season_totals').select('*').eq('season_id', sid).order('earned', { ascending: false }).order('display_name'));
 async function run(fn, okText) {            // run a database call, show the result as a message
   try { const r = await fn(); invalidate(); if (r && r.error) throw r.error; if (okText) flash(okText, 'ok'); return r; }
@@ -221,7 +265,7 @@ async function boot() {
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
   S.tab = ['home', 'picks', 'race', 'money', 'rules', 'calendar', 'admin', 'profile', 'inbox', 'legal', 'recap'].includes(h[0]) ? h[0] : 'home';
-  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts', 'backup', 'leagues', 'users'].includes(h[1])) S.adminTab = h[1];
+  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts', 'backup', 'leagues', 'users'].includes(h[1])) S.adminTab = h[1] === 'users' ? 'owners' : h[1];   // the old Users tab now lives inside Owners
 }
 function paintTime(el) {
   el.textContent = S.timeMode === 'date' ? fmt(el.dataset.dl, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : countdown(el.dataset.dl);
@@ -249,7 +293,7 @@ async function loadHs() {
 }
 async function loadSeason(force) {
   if (S.season && !force) return;
-  const lg = await S.sb.from('leagues').select('id,name,admin_email,is_test').order('id');
+  const lg = await S.sb.from('leagues').select('*').order('id');
   S.leagues = lg.error ? [] : (lg.data || []);
   const savedL = Number(localStorage.getItem('leagueId'));
   S.leagueId = (S.leagues.find(l => l.id === savedL) || S.leagues[0] || {}).id || null;
@@ -263,6 +307,7 @@ async function loadSeason(force) {
   const saved = Number(localStorage.getItem('seasonId'));
   S.season = S.seasons.find(s => s.id === saved) || S.seasons[0] || null;
   await loadRaces();
+  await loadTeams();
 }
 async function loadRaces() {
   if (!S.season) { S.races = []; return; }
@@ -409,7 +454,7 @@ async function homeView() {
     const you = t.owner_id === S.me.user_id; const g = gains[t.owner_id] ?? 0; const mv = prevRank[t.owner_id] ? prevRank[t.owner_id] - t.season_rank : 0;
     const col = lastRound === 0 ? '' : (best !== null && g === best && g > 0) ? 'var(--purple)' : g > avg ? 'var(--green)' : 'var(--mute)';
     return `<div class="tr tap${you ? ' you' : ''}" data-act="ownerCard" data-id="${t.owner_id}" data-name="${esc(t.display_name)}" role="button" tabindex="0"><span class="posw"><span class="pos${t.season_rank <= 3 ? ' top' : ''}">${t.season_rank}</span>${mvHtml(mv).replace(/ in the F1 standings since last race/, ' places in the standings since last race')}</span>
-      <span class="nm">${esc(t.display_name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
+      ${tmCell(t.owner_id, t.display_name, you ? '<span class="tag">YOU</span>' : '')}
       <span class="num">${money(t.earned)}</span><span class="num" style="font-size:12px;color:${col}">${lastRound ? '+' + g.toFixed(2) : ''}</span></div>`;
   }).join('');
   const nudge = pushSupported() && !S.me.notify_push && Notification.permission !== 'denied' && localStorage.getItem('pushNudge') !== '1'
@@ -444,7 +489,7 @@ function buildChart(totals, racePts) {
   const byOwner = {}; racePts.forEach(r => { (byOwner[r.owner_id] ||= {})[r.round] = Number(r.payout); });
   const alpha = [...totals].sort((a, b) => a.display_name.localeCompare(b.display_name));
   const colorOf = Object.fromEntries(alpha.map((t, i) => [t.owner_id, CHART_COLORS[i % CHART_COLORS.length]]));
-  const series = totals.map(t => { let run = 0; return { id: t.owner_id, name: t.display_name, color: colorOf[t.owner_id], you: t.owner_id === S.me.user_id, vals: rounds.map(rd => (run += (byOwner[t.owner_id]?.[rd] || 0))) }; });
+  const series = totals.map(t => { let run = 0; return { id: t.owner_id, name: tmName(t.owner_id, t.display_name), color: colorOf[t.owner_id], you: t.owner_id === S.me.user_id, vals: rounds.map(rd => (run += (byOwner[t.owner_id]?.[rd] || 0))) }; });
   const names = rounds.map(rd => shortName(S.races.find(r => r.round === rd)?.name) || 'Round ' + rd);
   S.chart = { rounds, names, series, sel: null, hi: S.chart?.hi && series.find(x => x.id === S.chart.hi) ? S.chart.hi : null };
 }
@@ -560,9 +605,19 @@ function installCard() {
   else body = '<div class="small muted">In Chrome or Edge, click the install icon at the right end of the address bar, or open the browser menu and choose <b>Install F1 Fantasy League</b>.</div>';
   return `<div class="card plain"><div class="h2">Install the app</div>${body}<div class="rowbtns"><button class="btn small ghost" data-act="replaySplash">Replay the opening screen</button></div><div class="small muted">The opening screen plays when you open the app after being away for 20 minutes or more.</div></div>`;
 }
+/* "Your team" (Profile & settings): one line per league you play in that has Team Names switched on */
+function teamCard() {
+  const mine = (S.leagues || []).filter(l => l.use_team_names && (S.myLeagueIds || []).includes(l.id));
+  if (!mine.length) return '';
+  return `<div class="card plain"><div class="h2">Your team</div><div class="small muted">These leagues use Team Names. Your team name and logo replace your name on the standings and race pages.</div>
+    ${mine.map(l => { const t = (S.myTeams || {})[l.id] || {};
+      const face = t.logo ? `<span class="face" style="width:44px;height:44px;--tc:var(--line)"><img src="${esc(t.logo)}" alt="" style="display:block;width:100%;height:100%;object-fit:cover"></span>` : `<span class="face" style="width:44px;height:44px;--tc:var(--line)"><span style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-weight:700;color:var(--mute)">${esc((t.team_name || S.me.display_name || '?').charAt(0).toUpperCase())}</span></span>`;
+      return `<div style="display:flex;align-items:center;gap:12px;padding:6px 0;border-top:1px solid var(--line)">${face}<div style="flex:1;min-width:0"><b>${esc(t.team_name || 'No team name yet')}</b><div class="small muted">${esc(l.name)}</div></div>
+        <button class="btn small" data-act="teamEdit" data-league="${l.id}" data-user="${S.me.user_id}">${t.team_name || t.logo ? 'Edit' : 'Add'}</button></div>`; }).join('')}</div>`;
+}
 function profileView() {
   const m = S.me;
-  return `${installCard()}<div class="card plain" style="gap:6px"><div class="h2">New here?</div><div class="small muted">A 30-second tour of how the league works.</div><button class="btn small ghost" data-act="guidePreview" style="align-self:flex-start">Take the tour</button></div><div class="card plain"><div class="h2">Your profile</div>
+  return `${installCard()}${teamCard()}<div class="card plain" style="gap:6px"><div class="h2">New here?</div><div class="small muted">A 30-second tour of how the league works.</div><button class="btn small ghost" data-act="guidePreview" style="align-self:flex-start">Take the tour</button></div><div class="card plain"><div class="h2">Your profile</div>
     <form data-form="profile" style="display:flex;flex-direction:column;gap:12px">
       <div class="field"><label for="p-name">Display name</label><input class="inp" id="p-name" name="name" value="${esc(m.display_name)}" required></div>
       <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
@@ -582,15 +637,15 @@ function profileView() {
 
 /* ---------- admin ---------- */
 async function adminView() {
-  const tabList = [['owners', 'Owners'], ['users', 'Users'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']]
-    .filter(([k]) => canView(ADMIN_TAB_PERM[k])).concat(isPrin() ? [['leagues', 'Leagues']] : []).concat(isAdm() ? [['backup', 'Backup']] : []);
+  const tabList = [['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']]
+    .filter(([k]) => k === 'owners' ? (canView('owners') || canView('users')) : canView(ADMIN_TAB_PERM[k])).concat(isPrin() ? [['leagues', 'Leagues']] : []).concat(isAdm() ? [['backup', 'Backup']] : []);
   if (!tabList.some(([k]) => k === S.adminTab) && tabList.length) S.adminTab = tabList[0][0];
   const t = S.adminTab;
   const seg = `<div class="seg" style="gap:2px">${tabList.map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
-  const need = ADMIN_TAB_PERM[t], viewOnly = !!need && !can(need);
+  const need = ADMIN_TAB_PERM[t], viewOnly = t === 'owners' ? !(can('owners') || can('users')) : (!!need && !can(need));
   let body;
   try {
-    body = t === 'owners' ? await ownersAdmin() : t === 'users' ? await usersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : t === 'alerts' ? await alertsAdmin() : t === 'backup' ? await backupAdmin() : t === 'leagues' ? await leaguesAdmin() : await scheduleAdmin();
+    body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : t === 'alerts' ? await alertsAdmin() : t === 'backup' ? await backupAdmin() : t === 'leagues' ? await leaguesAdmin() : await scheduleAdmin();
   } catch (e) {
     if (!viewOnly) throw e;
     body = `<div class="card plain"><div class="muted">Part of this page is not available with view-only access.</div></div>`;
@@ -722,70 +777,47 @@ async function alertsAdmin() {
     <div class="card plain"><div class="h2">Recent messages</div>${log || '<div class="small muted">Nothing sent yet.</div>'}
       <div class="small muted">"Skipped · Email is not set up yet" means the email password step from the setup notes is still to do. Push works without it.</div></div>`;
 }
-async function ownersAdmin() {
-  if (!canView('owners')) return '<div class="card plain muted">You do not have the Owners privilege.</div>';
-  const [pr0, inv0, so, lmq] = await Promise.all([
-    S.sb.from('profiles').select('*').order('display_name'),
-    S.sb.from('invites').select('*').order('created_at'),
-    S.season ? S.sb.from('season_owners').select('owner_id').eq('season_id', S.season.id) : Promise.resolve({ data: [] }),
-    S.sb.from('league_members').select('user_id').eq('league_id', S.leagueId || 1)
-  ]);
-  for (const r of [pr0, inv0, so, lmq]) if (r.error) throw r.error;
-  /* only this league's people (the principal admin also sees accounts still waiting for approval) */
-  const inLg = new Set((lmq.data || []).map(x => x.user_id));
-  const pr = { data: pr0.data.filter(p => inLg.has(p.user_id) || (!p.approved && isPrin())) };
-  const inv = { data: inv0.data.filter(i => (i.league_id || 1) === (S.leagueId || 1)) };
-  S.peopleCache = pr.data;
-  const inSeason = new Set(so.data.map(r => r.owner_id));
-  const pending = inv.data.filter(i => !i.claimed_by);
-  const people = pr.data.map(p => {
-    const me = p.user_id === S.me.user_id;
-    const ph = !!p.is_placeholder;
-    const badge = ph ? '<span class="pill grey">PLACEHOLDER</span>' : p.is_principal ? '<span class="pill">PRINCIPAL ADMIN</span>' : p.is_admin ? '<span class="pill grey">CO-ADMIN</span>' : '';
-    return `<div class="item"><div class="head"><div><b>${esc(p.display_name)}</b> ${me ? '<span class="muted small">(you)</span>' : ''} ${badge}
-        ${p.approved ? '' : '<span class="pill red">BLOCKED / NOT INVITED</span>'}</div></div>
-      <div class="rowbtns">
-        ${S.season ? `<button class="btn small ${inSeason.has(p.user_id) ? '' : 'ghost'}" data-act="toggleSeason" data-id="${p.user_id}" data-in="${inSeason.has(p.user_id) ? 1 : 0}">${inSeason.has(p.user_id) ? 'In ' + S.season.year + ' ✓' : 'Add to ' + S.season.year}</button>` : ''}
-        <button class="btn small ghost" data-act="renameOwner" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Rename</button>
-        ${me || ph || p.is_principal ? '' : `<button class="btn small ghost" data-act="removeFromLeague" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Remove from league</button>`}
-        ${ph ? `<button class="btn small ghost" data-act="mergePh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Merge into…</button><button class="btn small danger" data-act="delPh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Delete</button>` : ''}
-        ${me || ph || !(isPrin() || isAdm()) ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
-        ${canView('users') && !me && !ph && !p.is_principal ? `<a class="btn small ghost" href="#/admin/users" style="text-decoration:none">Groups</a>` : ''}
-      </div></div>`;
-  }).join('');
-  const pend = pending.map(i => `<div class="item"><div class="head"><div><b>${esc(i.display_name)}</b><div class="muted small">${esc(i.email)} · on the allow list, not signed up yet</div></div>
-      <button class="btn small ghost" data-act="cancelInvite" data-email="${esc(i.email)}">Cancel</button></div></div>`).join('');
-  return `<div class="card plain"><div class="h2">Allow an owner to join</div>
-      <div class="muted small"><b>Step 1.</b> Add their name (exactly as it should appear) and email to the allow list. This does not send them anything. When they create an account with that email, they're approved automatically.</div>
-      <form data-form="invite" style="display:flex;flex-direction:column;gap:10px">
-        <div class="field"><label for="i-name">Name</label><input class="inp" id="i-name" name="name" placeholder="Connor H." required></div>
-        <div class="field"><label for="i-email">Email</label><input class="inp" id="i-email" name="email" type="email" required></div>
-        ${S.season ? `<label class="check"><input type="checkbox" name="addSeason" checked> Add to the ${S.season.year} season</label>` : ''}
-        <button class="btn" type="submit">Add to allow list</button></form>
-      <div class="sharebox"><div class="muted small"><b>Step 2.</b> Send them the app link and sign-up instructions, by text, email or any app on your phone.</div>
-        <button class="btn sharebtn" data-act="shareLink">Send the app link</button></div></div>
-    <div class="card plain"><div class="h2">Placeholder owners</div>
-      <div class="muted small">Stand-in owners for testing or for people who haven't signed up yet. Nobody can sign in as one. Later, use <b>Merge into…</b> to move a placeholder's picks and money into the real person's account, or delete it.</div>
-      <form data-form="addph" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="ph-n">Name</label><input class="inp" id="ph-n" name="name" placeholder="Aaron Wanamaker" required></div><button class="btn" type="submit">Add</button></form>
-      ${pr.data.some(p => p.is_placeholder) ? '<button class="btn danger" data-act="delAllPh">Delete all placeholders…</button>' : ''}</div>
-    ${pending.length ? `<div class="sect"><span class="h2">Waiting to sign up (${pending.length})</span></div><div class="list">${pend}</div>` : ''}
-    <div class="sect"><span class="h2">People (${pr.data.length})</span><span class="small muted">${S.season ? inSeason.size + ' in ' + S.season.year : ''}</span></div>
-    <div class="list">${people}</div>`;
-}
-
-// ---- Users & privilege groups
+/* ---------- Owners tab: people, allow list, placeholders and privilege groups, all in one place ---------- */
 const groupSummary = g => { const e = [], v = []; PERMS.forEach(([k, l]) => { if (g.perms?.[k] === 'edit') e.push(l); else if (g.perms?.[k] === 'view') v.push(l); });
   return (e.length ? `<div class="small"><b>Can change:</b> ${esc(e.join(', '))}</div>` : '') + (v.length ? `<div class="small"><b>View only:</b> ${esc(v.join(', '))}</div>` : '') + (!e.length && !v.length ? '<div class="small muted">No admin tools.</div>' : ''); };
-async function usersAdmin() {
-  if (!canView('users')) return '<div class="card plain muted">You do not have the Users & groups privilege.</div>';
-  const [dr, gr] = await Promise.all([S.sb.rpc('admin_user_directory'), S.sb.from('privilege_groups').select('*').order('id')]);
-  if (dr.error) return `<div class="card plain"><div class="msg err">${esc(dr.error.message)}</div><div class="small muted">If this says a function does not exist, run the v0.27 database step.</div></div>`;
-  if (gr.error) throw gr.error;
-  let D = dr.data; const G = gr.data;
-  if (S.preview) { const pv = S.preview, ed = pv.perms.users === 'edit', lid = S.league?.id;
-    D = { ...D, principal: false, can_assign_app: ed && pv.scope === 'app',
-      leagues: D.leagues.filter(l => pv.scope === 'app' || l.id === lid).map(l => ({ ...l, can_assign: ed })),
-      users: pv.scope === 'app' ? D.users : D.users.filter(u => (u.leagues || []).some(l => l.league_id === lid)) }; }
+const ufDefault = () => ({ league: String(S.leagueId || ''), year: '', group: '', q: '' });
+/* a collapsible section (same look as the Rules page); remembers whether it was left open */
+const peopleSect = (key, title, body, note = '') => `<details class="card plain rules" data-sec="${key}" style="padding:10px 14px" ${S.secOpen?.[key] ? 'open' : ''}><summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;min-height:40px">
+    <span class="h2" style="margin:0">${title}${note ? ` <span class="small muted" style="font-weight:400">${note}</span>` : ''}</span><span class="chev muted" aria-hidden="true">▾</span></summary><div class="rbody" style="display:flex;flex-direction:column;gap:10px">${body}</div></details>`;
+document.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.sec) (S.secOpen ||= {})[d.dataset.sec] = d.open; }, true);
+async function ownersAdmin() {
+  const cOwn = canView('owners'), cUsr = canView('users');
+  if (!cOwn && !cUsr) return '<div class="card plain muted">You do not have the Owners or Users privilege.</div>';
+  const lid = S.leagueId || 1;
+  const [pr0, inv0, so, lmq, dr, gr] = await Promise.all([
+    cOwn ? S.sb.from('profiles').select('*').order('display_name') : null,
+    cOwn ? S.sb.from('invites').select('*').order('created_at') : null,
+    cOwn && S.season ? S.sb.from('season_owners').select('owner_id').eq('season_id', S.season.id) : null,
+    cOwn ? S.sb.from('league_members').select('user_id').eq('league_id', lid) : null,
+    cUsr ? S.sb.rpc('admin_user_directory') : null,
+    cUsr ? S.sb.from('privilege_groups').select('*').order('id') : null
+  ]);
+  for (const r of [pr0, inv0, so, lmq]) if (r && r.error) throw r.error;
+  if (dr && dr.error) return `<div class="card plain"><div class="msg err">${esc(dr.error.message)}</div><div class="small muted">If this says a function does not exist, run the v0.27 database step.</div></div>`;
+  if (gr && gr.error) throw gr.error;
+  /* only this league's people (the principal admin also sees accounts still waiting for approval) */
+  const inLg = new Set(((lmq && lmq.data) || []).map(x => x.user_id));
+  const pr = { data: pr0 ? pr0.data.filter(p => inLg.has(p.user_id) || (!p.approved && isPrin())) : [] };
+  const inv = { data: inv0 ? inv0.data.filter(i => (i.league_id || 1) === lid) : [] };
+  if (cOwn) S.peopleCache = pr.data;
+  const inSeason = new Set(((so && so.data) || []).map(r => r.owner_id));
+  const pending = inv.data.filter(i => !i.claimed_by);
+  const G = gr ? gr.data : [];
+  let D;
+  if (cUsr) {
+    D = dr.data;
+    if (S.preview) { const pv = S.preview, ed = pv.perms.users === 'edit', pl = S.league?.id;
+      D = { ...D, principal: false, can_assign_app: ed && pv.scope === 'app',
+        leagues: D.leagues.filter(l => pv.scope === 'app' || l.id === pl).map(l => ({ ...l, can_assign: ed })),
+        users: pv.scope === 'app' ? D.users : D.users.filter(u => (u.leagues || []).some(l => l.league_id === pl)) }; }
+  } else {   // Owners privilege only: this league's people, without emails or groups
+    D = { principal: false, can_assign_app: false, leagues: [], years: [], users: pr.data.map(p => ({ user_id: p.user_id, display_name: p.display_name, email: null, is_principal: p.is_principal, is_placeholder: p.is_placeholder, approved: p.approved, app_group: null, _coadmin: p.is_admin, leagues: inLg.has(p.user_id) ? [{ league_id: lid, league: S.league?.name || '', group_id: null, years: [] }] : [] })) };
+  }
   S.userDir = D; S.groups = G;
   const gname = id => G.find(g => g.id === id)?.name || 'Individual privileges';
   /* each group gets its own colour: Co-Admin purple, League Admin blue, User grey, any other group from a small palette */
@@ -793,11 +825,11 @@ async function usersAdmin() {
   const gcol = id => { const g = G.find(x => x.id === id); if (!g) return null; if (g.name === 'Co-Admin') return '#b58de0'; if (g.name === 'League Admin') return '#5aa9e6'; if (g.name === 'User') return null; return PAL[g.id % PAL.length]; };
   const gpill = id => { const c = gcol(id); return c ? `<span class="pill" style="background:${c};color:#111">${esc(gname(id))}</span>` : `<span class="pill grey">${esc(gname(id))}</span>`; };
   const ypills = ys => (ys || []).map(y => `<span class="pill" style="background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--line);font-weight:600;padding:2px 8px">${y}</span>`).join(' ');
-  const f = S.uf || (S.uf = { league: '', year: '', group: '', q: '' });
+  const f = S.uf || (S.uf = ufDefault());
   const match = u => {
     if (f.q && !((u.display_name || '') + ' ' + (u.email || '')).toLowerCase().includes(f.q.trim().toLowerCase())) return false;
     const ls = (u.leagues || []).filter(l => !f.league || String(l.league_id) === f.league);
-    if (f.league && !ls.length) return false;
+    if (f.league && !ls.length && !(D.principal !== false && !u.approved && !(u.leagues || []).length)) return false;   // accounts waiting for approval always show for the principal admin
     if (f.year && !ls.some(l => (l.years || []).includes(+f.year))) return false;
     if (f.group === 'principal') return !!u.is_principal;
     if (f.group && !(u.app_group === +f.group || ls.some(l => l.group_id === +f.group))) return false;
@@ -806,38 +838,66 @@ async function usersAdmin() {
   const shown = D.users.filter(match);
   const canAny = D.can_assign_app || D.leagues.some(l => l.can_assign);
   const row = (u, i) => {
-    const me = u.user_id === S.me.user_id;
-    const badges = [u.is_principal ? '<span class="pill">PRINCIPAL ADMIN</span>' : '', u.app_group ? gpill(u.app_group) : '', u.is_placeholder ? '<span class="pill grey">PLACEHOLDER</span>' : '', u.approved ? '' : '<span class="pill red">BLOCKED</span>'].filter(Boolean).join(' ');
-    const lines = (u.leagues || []).filter(l => !f.league || String(l.league_id) === f.league)
-      .map(l => `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px"><b class="small">${esc(l.league)}</b>${gpill(l.group_id)}${ypills(l.years)}</div>`).join('');
-    const manage = canAny && !u.is_principal && !u.is_placeholder && !me ? `<button class="btn small ghost" data-act="manageUser" data-id="${u.user_id}">Manage</button>` : '';
+    const me = u.user_id === S.me.user_id, ph = !!u.is_placeholder, prin = !!u.is_principal;
+    const inHere = (u.leagues || []).some(l => l.league_id === lid);
+    const badges = [prin ? '<span class="pill">PRINCIPAL ADMIN</span>' : '', u.app_group ? gpill(u.app_group) : '', u._coadmin && !prin ? '<span class="pill grey">CO-ADMIN</span>' : '', ph ? '<span class="pill grey">PLACEHOLDER</span>' : '', u.approved ? '' : '<span class="pill red">BLOCKED / NOT INVITED</span>'].filter(Boolean).join(' ');
+    const lines = cUsr ? (u.leagues || []).filter(l => !f.league || String(l.league_id) === f.league)
+      .map(l => `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px"><b class="small">${esc(l.league)}</b>${gpill(l.group_id)}${ypills(l.years)}</div>`).join('') : '';
+    const btns = [];
+    if (cOwn && S.season && inHere) btns.push(`<button class="btn small ${inSeason.has(u.user_id) ? '' : 'ghost'}" data-act="toggleSeason" data-id="${u.user_id}" data-in="${inSeason.has(u.user_id) ? 1 : 0}">${inSeason.has(u.user_id) ? 'In ' + S.season.year + ' ✓' : 'Add to ' + S.season.year}</button>`);
+    if (cOwn && inHere && S.league?.use_team_names) btns.push(`<button class="btn small ghost" data-act="teamEdit" data-league="${lid}" data-user="${u.user_id}">Team</button>`);
+    if (cOwn) btns.push(`<button class="btn small ghost" data-act="renameOwner" data-id="${u.user_id}" data-name="${esc(u.display_name)}">Rename</button>`);
+    if (cOwn && inHere && !me && !ph && !prin) btns.push(`<button class="btn small ghost" data-act="removeFromLeague" data-id="${u.user_id}" data-name="${esc(u.display_name)}">Remove from league</button>`);
+    if (cOwn && ph) btns.push(`<button class="btn small ghost" data-act="mergePh" data-id="${u.user_id}" data-name="${esc(u.display_name)}">Merge into…</button><button class="btn small danger" data-act="delPh" data-id="${u.user_id}" data-name="${esc(u.display_name)}">Delete</button>`);
+    if (cOwn && !me && !ph && (isPrin() || isAdm())) btns.push(`<button class="btn small ghost" data-act="toggleApproved" data-id="${u.user_id}" data-ok="${u.approved ? 1 : 0}">${u.approved ? 'Block' : 'Approve'}</button>`);
+    if (cUsr && canAny && !prin && !ph && !me) btns.push(`<button class="btn small ghost" data-act="manageUser" data-id="${u.user_id}">Manage</button>`);
     return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div style="min-width:0"><b>${esc(u.display_name)}</b> ${me ? '<span class="muted small">(you)</span>' : ''} ${badges}
-      ${u.email ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>` : ''}${u.app_group ? '<div class="small muted" style="margin-top:6px">All leagues</div>' : ''}${lines || '<div class="small muted" style="margin-top:6px">Not in a league</div>'}</div>${manage}</div></div>`;
+      ${u.email ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>` : ''}${u.app_group ? '<div class="small muted" style="margin-top:6px">All leagues</div>' : ''}${cUsr ? (lines || '<div class="small muted" style="margin-top:6px">Not in a league</div>') : ''}</div></div>
+      ${btns.length ? `<div class="rowbtns" style="flex-wrap:wrap">${btns.join('')}</div>` : ''}</div>`;
   };
-  const pr = D.users.find(u => u.is_principal);
+  const pr1 = D.users.find(u => u.is_principal);
   const countIn = g => D.users.reduce((n, u) => n + (u.app_group === g.id ? 1 : 0) + (u.leagues || []).filter(l => l.group_id === g.id).length, 0);
   const membersOf = g => D.users.flatMap(u => [].concat(u.app_group === g.id ? [{ u, ctx: 'All leagues', years: [] }] : [], (u.leagues || []).filter(l => l.group_id === g.id).map(l => ({ u, ctx: l.league, years: l.years })))).sort((a, b) => (a.u.display_name || '').localeCompare(b.u.display_name || ''));
   const memberList = g => { const m = membersOf(g); return m.length ? m.map(x => `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 0;border-top:1px solid var(--line)"><b class="small">${esc(x.u.display_name)}</b>${x.u.is_placeholder ? '<span class="pill grey">PLACEHOLDER</span>' : ''}${x.u.approved ? '' : '<span class="pill red">BLOCKED</span>'}<span class="small muted">${esc(x.ctx)}</span>${ypills(x.years)}</div>`).join('') : '<div class="small muted" style="padding:6px 0">Nobody is in this group yet.</div>'; };
-  const groupCards = G.map(g => `<div class="item"><div class="head"><div style="min-width:0"><b>${esc(g.name)}</b> <span class="pill grey">${g.scope === 'app' ? 'ALL LEAGUES' : 'PER LEAGUE'}</span>
+  const groupCard = g => `<div class="item"><div class="head"><div style="min-width:0"><b>${esc(g.name)}</b> <span class="pill grey">${g.scope === 'app' ? 'ALL LEAGUES' : 'PER LEAGUE'}</span>
       <div class="small muted">${esc(g.description)}</div></div><div style="display:flex;gap:6px">${isPrin() ? `<button class="btn small ghost" data-act="previewGroup" data-id="${g.id}" data-keep="1">Preview</button>` : ''}${D.principal ? `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}">Edit</button>` : `<button class="btn small ghost" data-act="editGroup" data-id="${g.id}" data-keep="1">View</button>`}</div></div>
       <div style="margin-top:4px">${groupSummary(g)}<button type="button" class="ghost" data-act="toggleGroupUsers" data-id="${g.id}" data-keep="1" aria-expanded="${S.ugOpen?.[g.id] ? 'true' : 'false'}" style="background:none;border:0;padding:8px 0;color:var(--text);font-size:13px;text-decoration:underline dotted;cursor:pointer">${countIn(g)} assigned <span aria-hidden="true">${S.ugOpen?.[g.id] ? '▴' : '▾'}</span></button>
-        <div id="gu-${g.id}" style="display:${S.ugOpen?.[g.id] ? 'block' : 'none'}">${memberList(g)}</div></div></div>`).join('');
+        <div id="gu-${g.id}" style="display:${S.ugOpen?.[g.id] ? 'block' : 'none'}">${memberList(g)}</div></div></div>`;
   const opt = (v, l, sel) => `<option value="${v}" ${String(sel) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
-  return `<div class="card plain"><div class="h2">Principal admin</div>
-      <div class="small muted"><b>${esc(pr?.display_name || 'Not found')}</b> always has full access to everything. No other admin can remove, block or limit the principal admin.</div>
-      ${D.principal ? '<button class="btn small ghost" data-act="xferStart" style="align-self:flex-start">Transfer principal admin…</button>' : ''}</div>
-    <div class="card plain"><div class="h2">Find people</div>
-      <div class="field"><label for="uf-q">Name or email</label><input class="inp" id="uf-q" data-keep="1" value="${esc(f.q)}" data-change="ufilter" data-key="q" placeholder="Search"></div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">
+  const df = ufDefault(), filtered = f.q || f.year || f.group || f.league !== df.league;
+  const filters = `<div class="card plain"><div class="h2">Find people</div>
+      <div class="field"><label for="uf-q">Name${cUsr ? ' or email' : ''}</label><input class="inp" id="uf-q" data-keep="1" value="${esc(f.q)}" data-change="ufilter" data-key="q" placeholder="Search"></div>
+      ${cUsr ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">
         <div class="field"><label for="uf-l">League</label><select class="inp" id="uf-l" data-keep="1" data-change="ufilter" data-key="league">${opt('', 'All leagues', f.league)}${D.leagues.map(l => opt(l.id, l.name, f.league)).join('')}</select></div>
         <div class="field"><label for="uf-y">Year</label><select class="inp" id="uf-y" data-keep="1" data-change="ufilter" data-key="year">${opt('', 'Any year', f.year)}${D.years.map(y => opt(y, y, f.year)).join('')}</select></div>
-        <div class="field"><label for="uf-g">Group</label><select class="inp" id="uf-g" data-keep="1" data-change="ufilter" data-key="group">${opt('', 'Any group', f.group)}${opt('principal', 'Principal Admin', f.group)}${G.map(g => opt(g.id, g.name, f.group)).join('')}</select></div></div>
-      ${f.q || f.league || f.year || f.group ? '<button class="btn small ghost" data-keep="1" data-act="ufClear" style="align-self:flex-start">Clear filters</button>' : ''}</div>
-    <div class="sect"><span class="h2">People (${shown.length}${shown.length !== D.users.length ? ' of ' + D.users.length : ''})</span><span class="small muted">${canAny ? 'Tap Manage to change a group' : 'View only'}</span></div>
-    <div class="list" id="ulist">${shown.map(row).join('') || '<div class="muted" style="padding:8px 4px">Nobody matches those filters.</div>'}</div>
-    <div class="sect"><span class="h2">Privilege groups</span>${D.principal ? '<button class="btn small" data-act="editGroup" data-id="new">New group</button>' : ''}</div>
-    <div class="list">${groupCards}</div>
-    <div class="card plain"><div class="small muted">Groups decide what someone can open and change in Admin. "View only" lets them look at a page without changing anything. ${D.principal ? 'Only you can edit groups.' : 'Only the principal admin can edit groups.'}</div></div>`;
+        <div class="field"><label for="uf-g">Group</label><select class="inp" id="uf-g" data-keep="1" data-change="ufilter" data-key="group">${opt('', 'Any group', f.group)}${opt('principal', 'Principal Admin', f.group)}${G.map(g => opt(g.id, g.name, f.group)).join('')}</select></div></div>` : ''}
+      ${filtered ? '<button class="btn small ghost" data-keep="1" data-act="ufClear" style="align-self:flex-start">Clear filters</button>' : ''}</div>`;
+  const people = `${filters}
+    <div class="sect"><span class="h2">Owners (${shown.length}${shown.length !== D.users.length ? ' of ' + D.users.length : ''})</span><span class="small muted">${[S.season && cOwn ? inSeason.size + ' in ' + S.season.year : '', cUsr ? (canAny ? 'Tap Manage to change a group' : 'Groups: view only') : ''].filter(Boolean).join(' · ')}</span></div>
+    <div class="list" id="ulist">${shown.map(row).join('') || '<div class="muted" style="padding:8px 4px">Nobody matches those filters.</div>'}</div>`;
+  /* sections */
+  const pend = pending.map(i => `<div class="item"><div class="head"><div><b>${esc(i.display_name)}</b><div class="muted small">${esc(i.email)} · on the allow list, not signed up yet</div></div>
+      <button class="btn small ghost" data-act="cancelInvite" data-email="${esc(i.email)}">Cancel</button></div></div>`).join('');
+  const allowBody = `<div class="muted small"><b>Step 1.</b> Add their name (exactly as it should appear) and email to the allow list. This does not send them anything. When they create an account with that email, they're approved automatically and join this league only.</div>
+      <form data-form="invite" style="display:flex;flex-direction:column;gap:10px">
+        <div class="field"><label for="i-name">Name</label><input class="inp" id="i-name" name="name" placeholder="Connor H." required></div>
+        <div class="field"><label for="i-email">Email</label><input class="inp" id="i-email" name="email" type="email" required></div>
+        ${S.season ? `<label class="check"><input type="checkbox" name="addSeason" checked> Add to the ${S.season.year} season</label>` : ''}
+        <button class="btn" type="submit">Add to allow list</button></form>
+      <div class="sharebox"><div class="muted small"><b>Step 2.</b> Send them the app link and sign-up instructions, by text, email or any app on your phone.</div>
+        <button class="btn sharebtn" data-act="shareLink">Send the app link</button></div>
+      ${pending.length ? `<div class="sect"><span class="h2">Waiting to sign up (${pending.length})</span></div><div class="list">${pend}</div>` : ''}`;
+  const phBody = `<div class="muted small">Stand-in owners for testing or for people who haven't signed up yet. Nobody can sign in as one. Later, use <b>Merge into…</b> on their card to move a placeholder's picks and money into the real person's account, or delete it.</div>
+      <form data-form="addph" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="ph-n">Name</label><input class="inp" id="ph-n" name="name" placeholder="Aaron Wanamaker" required></div><button class="btn" type="submit">Add</button></form>
+      ${pr.data.some(p => p.is_placeholder) ? '<button class="btn danger" data-act="delAllPh">Delete all placeholders…</button>' : ''}`;
+  const prinBody = `<div class="small muted"><b>${esc(pr1?.display_name || 'Not found')}</b> always has full access to everything. No other admin can remove, block or limit the principal admin.</div>
+      ${D.principal ? '<button class="btn small ghost" data-act="xferStart" style="align-self:flex-start">Transfer principal admin…</button>' : ''}`;
+  const groupsBody = `${D.principal ? '<button class="btn small" data-act="editGroup" data-id="new" style="align-self:flex-start">New group</button>' : ''}
+    <div class="list">${G.map(groupCard).join('')}</div>
+    <div class="small muted">Groups decide what someone can open and change in Admin. "View only" lets them look at a page without changing anything. ${D.principal ? 'Only you can edit groups.' : 'Only the principal admin can edit groups.'}</div>`;
+  return people
+    + (cOwn ? peopleSect('allow', 'Allow an owner to join', allowBody, pending.length ? `· ${pending.length} waiting` : '') + peopleSect('ph', 'Placeholder owners', phBody, pr.data.some(p => p.is_placeholder) ? `· ${pr.data.filter(p => p.is_placeholder).length}` : '') : '')
+    + (cUsr ? peopleSect('prin', 'Principal admin', prinBody) + peopleSect('groups', 'Privilege groups', groupsBody, `· ${G.length}`) : '');
 }
 
 async function seasonAdmin() {
@@ -878,7 +938,10 @@ async function seasonAdmin() {
       ${lg.data.length ? lg.data.map(e => { const d = e.row_data || {}; const rd = roundOf(d.race_id) ?? d.round ?? d.after_round;
         return `<div class="small" style="display:flex;gap:8px;justify-content:space-between"><span style="${e.op === 'error' ? 'color:var(--danger)' : ''}">${esc(OPS[e.op] || e.op)}${rd ? ' · R' + esc(rd) : ''}${e.op === 'error' ? ' · ' + esc(d.error || '') : ''}</span><span class="mono muted" style="white-space:nowrap">${esc(fmt(e.at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span></div>`; }).join('')
         : '<div class="small muted">Nothing yet. It starts working once a race has been played.</div>'}</div>`;
-  return `<div class="card plain"><div class="h2">${s.year} season settings</div>
+  const teamsCard = `<div class="card plain"><div class="h2">Team Names</div>
+    <div class="small muted">Run this league with team names and logos instead of owner names. Each owner adds theirs under Profile &amp; settings (an admin with the Owners privilege can set them for anyone from the Owners tab). They replace owner names on the Standings, Race and Recap pages. Money, payments and Admin screens keep the real owner names, and emails and push messages are not changed.</div>
+    <label class="check"><input type="checkbox" data-change="teamsToggle" ${S.league?.use_team_names ? 'checked' : ''}> This league uses Team Names</label></div>`;
+  return `${teamsCard}<div class="card plain"><div class="h2">${s.year} season settings</div>
     <form data-form="season" style="display:flex;flex-direction:column;gap:14px">
       <div class="frow"><div class="field"><label for="s-buy">Buy-in ($)</label><input class="inp s4" id="s-buy" name="buy_in" type="number" step="0.01" inputmode="decimal" value="${s.buy_in}"></div>
         <div class="field"><label for="s-pk">Picks each</label><input class="inp s2" id="s-pk" name="picks" type="number" min="1" max="10" inputmode="numeric" value="${s.picks_per_owner}"></div></div>
@@ -1169,14 +1232,14 @@ async function picksView() {
   if (locked) {
     const all = await S.sb.from('picks').select('owner_id,row_rank,profiles(display_name)').eq('race_id', race.id);
     if (!all.error && all.data.length) {
-      const g = {}; all.data.forEach(p => { (g[p.owner_id] ||= { name: p.profiles?.display_name || '?', rows: [] }).rows.push(p.row_rank); });
+      const g = {}; all.data.forEach(p => { (g[p.owner_id] ||= { name: tmName(p.owner_id, p.profiles?.display_name || '?'), rows: [] }).rows.push(p.row_rank); });
       const ended2 = ended;
       const items = Object.entries(g).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, o], i) => {
         const you = id === S.me.user_id, rws = o.rows.sort((a, b) => a - b).map(r => byRank[r]).filter(Boolean);
         const total = rws.reduce((a, r) => a + (ended2 ? Number(r.here) : 0), 0);
         return `<details class="tr${you ? ' you' : ''}" style="display:block;padding:0;${you ? '' : `background:${i % 2 ? 'var(--row2)' : 'var(--row)'}`}">
           <summary style="display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center;min-height:42px;padding:0 10px;cursor:pointer;list-style:none">
-            <span class="nm">${esc(o.name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
+            ${teamsOn() ? `<span style="display:flex;align-items:center;gap:8px;min-width:0">${tmFace(id, o.name, 24)}<span class="nm">${esc(o.name)}${you ? '<span class="tag">YOU</span>' : ''}</span></span>` : `<span class="nm">${esc(o.name)}${you ? '<span class="tag">YOU</span>' : ''}</span>`}
             <span class="mono small muted" style="display:flex;gap:8px;align-items:center">${rws.map(r => `<span style="display:inline-flex;align-items:center;gap:4px"><i style="display:block;width:3px;height:12px;border-radius:2px;background:${teamColor(r.drivers?.team)}"></i>${esc(r.drivers?.code || '?')}</span>`).join('')}<span class="chev" aria-hidden="true">▾</span></span></summary>
           <div style="padding:2px 10px 10px;display:flex;flex-direction:column;gap:6px">${rws.map(r => `<div style="display:flex;align-items:center;gap:9px">${tface(r.drivers)}
             <div style="flex:1;min-width:0"><div class="nm" style="font-size:13px">${esc(dn(r.drivers))}</div><div class="small muted">row ${r.row_rank} · × ${Number(r.multiplier).toFixed(1)}</div></div>
@@ -1626,6 +1689,8 @@ async function recapView() {
   S.recapRebuild = false;
   if (rc.error) return `<div class="card plain"><div class="msg err">${esc(rc.error.message)}</div><div class="small muted">If this says a function does not exist, run the v0.24 database step.</div></div>`;
   const tot = { data: rc.data.tot }, rp = { data: rc.data.rp }, dr = { data: rc.data.dr }, bp = { data: rc.data.bs }, fav = { data: rc.data.fav }, td = { data: rc.data.td };
+  const teamSet = new Set();   // Team Names on: show the team name wherever the recap names an owner
+  [tot.data, rp.data].forEach(a => (a || []).forEach(x => { const n = tmName(x.owner_id, null); if (n) { x.display_name = n; teamSet.add(n); } }));
   const rounds = [...new Set(rp.data.map(r => r.round))].sort((x, y) => x - y);
   if (!rounds.length || !tot.data.length) return `<div class="card plain"><div class="h2">${s.year} season recap</div><div class="muted">The recap fills in once races have been scored.</div></div>`;
   const nm = Object.fromEntries(tot.data.map(t => [t.owner_id, t.display_name])), owners = tot.data.map(t => t.owner_id);
@@ -1670,7 +1735,7 @@ async function recapView() {
   const legend = show.map((o, k) => `<span class="small" style="color:${o === me ? 'var(--text)' : cols[k % cols.length]}">● ${esc(nm[o])}${o === me ? ' (you)' : ''}</span>`).join(' ');
   const gaps = [...tot.data].sort((x, y) => Number(y.earned) - Number(x.earned)).map((t, i, arr) => i ? Math.abs(Number(arr[i - 1].earned) - Number(t.earned)) : 99999), closest = Math.min(...gaps.slice(1));
   const paidOut = tot.data.reduce((x, t) => x + Number(t.earned) + Number(t.podium_prize || 0), 0), st = mb ? settleOf(mb) : 0;
-  const short = n => { const p = String(n || '').trim().split(/\s+/); return p.length > 1 ? p[0] + ' ' + p[p.length - 1][0] + '.' : p[0] || ''; };
+  const short = n => { if (teamSet.has(n)) return n; const p = String(n || '').trim().split(/\s+/); return p.length > 1 ? p[0] + ' ' + p[p.length - 1][0] + '.' : p[0] || ''; };
   const top = td.data?.[0], medal = ['#d4af37', '#c4c7d0', '#cd7f32'];
   const award = (name, desc) => `<div style="padding:10px 0;border-top:1px solid var(--line)"><div style="font-size:16px;font-weight:700;text-align:left">${name}</div><div style="text-align:right;font-size:14px;color:var(--amber);margin-top:2px">${desc}</div></div>`;
   const podium = (t, i) => { const h = [64, 46, 34][i]; return `<div style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;flex:1;min-width:0"><div style="font-weight:700;font-size:${i === 0 ? 16 : 14}px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(short(t.display_name))}</div><div class="mono small" style="color:var(--green)">${money(t.earned)}</div><div style="width:100%;height:${h}px;border-radius:8px 8px 0 0;background:${medal[i]};color:#111;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px">${i + 1}</div></div>`; };
@@ -1772,7 +1837,7 @@ async function raceView() {
       ${bonus[o.owner_id] ? `<div class="small" style="color:var(--green)">+${bonus[o.owner_id]} bonus for scoring with all picks</div>` : ''}</div>`; };
   const list = owners.map((o, i) => { const you = o.owner_id === S.me.user_id, k = kind(o), c = kcol[k] ? `color:${kcol[k]}` : '';
     return `<details class="tr${you ? ' you' : ''}" style="display:block;padding:0;${you ? '' : `background:${i % 2 ? 'var(--row2)' : 'var(--row)'}`}"><summary class="rr">
-      <span class="pos${i === 0 && Number(o.points) > 0 ? ' top' : ''}">${i + 1}</span><span class="nm rrn" style="${c}">${esc(o.display_name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
+      <span class="pos${i === 0 && Number(o.points) > 0 ? ' top' : ''}">${i + 1}</span>${teamsOn() ? `<span class="nm rrn" style="${c};display:flex;align-items:center;gap:8px">${tmFace(o.owner_id, o.display_name, 24)}<span style="min-width:0">${esc(tmName(o.owner_id, o.display_name))}${you ? '<span class="tag">YOU</span>' : ''}</span></span>` : `<span class="nm rrn" style="${c}">${esc(o.display_name)}${you ? '<span class="tag">YOU</span>' : ''}</span>`}
       <span class="num rrp" style="${c || 'color:var(--mute)'}">${Number(o.points).toFixed(1)} pts</span><span class="num rrm">${money(o.payout)}</span></summary>${detail(o)}</details>`; }).join('');
   const head = raceHead({ race, total: S.races.filter(r => r.status !== 'cancelled').length, tag: '', pills: `<span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${race.status === 'final' ? 'FINAL' : 'PROVISIONAL'}</span>${pursePillHtml(s, race)}` })
     + raceNav(raceListFor('race'), race, 'race', done.at(-1).id);
@@ -1783,7 +1848,7 @@ async function raceView() {
       S.sb.from('v_session_scores').select('driver_id,finish_position,status,base_points,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'sprint'),
       S.sb.from('v_owner_session_points').select('owner_id,pick_points').eq('race_id', race.id).eq('session_type', 'sprint'),
       S.sb.from('v_sprint_pick_eff').select('owner_id,row_rank').eq('race_id', race.id)]);
-    const names = Object.fromEntries((rp.data || []).map(x => [x.owner_id, x.display_name]));
+    const names = Object.fromEntries((rp.data || []).map(x => [x.owner_id, tmName(x.owner_id, x.display_name)]));
     const spRow = Object.fromEntries((sp.data || []).map(x => [x.owner_id, x.row_rank]));
     const fin = (ss.data || []).filter(x => x.status === 'classified' && Number(x.base_points) > 0).sort((a, b) => a.finish_position - b.finish_position);
     const owners = (so.data || []).map(x => ({ id: x.owner_id, pts: Number(x.pick_points), row: spRow[x.owner_id] })).sort((a, b) => b.pts - a.pts);
@@ -1794,7 +1859,7 @@ async function raceView() {
         <span class="num muted">${fmtPts(x.base_points)} pts</span></div>`; }).join('')}</div>
       <div class="sect"><span class="h2">Sprint picks</span><span class="small muted">× multiplier</span></div>
       <div class="list">${owners.map((o, i) => { const rr = sr.data.find(z => z.row_rank === o.row), d = drv[rr?.driver_id];
-        return `<div class="tr${o.id === S.me.user_id ? ' you' : ''}" style="grid-template-columns:minmax(0,1fr) auto auto;min-height:40px;${o.id === S.me.user_id ? '' : `background:${i % 2 ? 'var(--row2)' : 'var(--row)'}`}"><span class="nm">${esc(names[o.id] || '?')}</span>
+        return `<div class="tr${o.id === S.me.user_id ? ' you' : ''}" style="grid-template-columns:minmax(0,1fr) auto auto;min-height:40px;${o.id === S.me.user_id ? '' : `background:${i % 2 ? 'var(--row2)' : 'var(--row)'}`}">${teamsOn() ? `<span style="display:flex;align-items:center;gap:8px;min-width:0">${tmFace(o.id, names[o.id], 22)}<span class="nm">${esc(names[o.id] || '?')}</span></span>` : `<span class="nm">${esc(names[o.id] || '?')}</span>`}
         <span class="mono small muted">${esc(d?.code || '?')} ×${Number(rr?.multiplier || 0).toFixed(1)}</span><span class="num" style="font-weight:700;color:${o.pts > 0 ? 'var(--text)' : 'var(--mute)'}">${fmtPts(o.pts)}</span></div>`; }).join('')}</div>`
       : '<div class="card plain muted">Sprint results aren\'t in yet. They load on their own after the sprint.</div>');
   }
@@ -1840,11 +1905,17 @@ async function driverCard(id) {
       <div class="dscroll"><table class="dtab"><thead><tr><th>Race</th><th>Finish</th><th>Pts</th><th>×</th><th>Fantasy</th></tr></thead><tbody>${back || '<tr><td colspan="5" class="muted">No races yet.</td></tr>'}</tbody></table></div>
       <div class="small muted" style="text-align:center">Pts = face value · tap to flip back</div></div></div></div>`).classList.add('bare');
 }
+/* top of the owner pop-up: with Team Names on, the logo and team name lead and the owner's own name sits below in small print */
+const ocHead = (id, name, fs) => {
+  const tn = tmName(id, null);
+  if (!teamsOn()) return `<div class="big" style="font-size:${fs}px">${esc(name)}</div>`;
+  return `<div style="display:flex;align-items:center;gap:12px;margin:2px 0 4px">${tmFace(id, name, 56)}<div style="min-width:0"><div class="big" style="font-size:${fs}px;overflow-wrap:anywhere">${esc(tn || name)}</div>${tn ? `<div class="small muted">${esc(name)}</div>` : ''}</div></div>`;
+};
 async function ownerCard(id, name) {
   const season = S.season; if (!season) return;
   dialog('<div class="dcard"><div class="muted" style="padding:48px 0;text-align:center">Loading…</div></div>').classList.add('bare');
   const finals = S.races.filter(r => ['final', 'results_pending'].includes(r.status));
-  if (!finals.length) { dialog(`<div class="dcard"><button class="dclose" data-act="closeCard" aria-label="Close">✕</button><div class="big" style="font-size:24px">${esc(name)}</div><div class="muted">No races have finished yet.</div></div>`).classList.add('bare'); return; }
+  if (!finals.length) { dialog(`<div class="dcard"><button class="dclose" data-act="closeCard" aria-label="Close">✕</button>${ocHead(id, name, 24)}<div class="muted">No races have finished yet.</div></div>`).classList.add('bare'); return; }
   const ids = finals.map(r => r.id);
   const [pk, sr, rp] = await Promise.all([
     S.sb.from('picks').select('race_id,row_rank').eq('owner_id', id).in('race_id', ids),
@@ -1859,7 +1930,7 @@ async function ownerCard(id, name) {
       <div class="ochips">${ds.length ? ds.map(d => `<span class="ochip"><i style="background:${teamColor(d.team)}"></i>${esc(d.code || '?')}</span>`).join('') : '<span class="small muted">no picks</span>'}</div>
       <div class="oamt"><b>${x ? money(x.payout) : '—'}</b><span class="mono small muted">${x ? fmtPts(x.points) + ' pts' : ''}</span></div></div>`; }).join('');
   dialog(`<div class="dcard"><button class="dclose" data-act="closeCard" aria-label="Close">✕</button>
-    <div class="eyebrow">${esc(String(season.year))} season</div><div class="big" style="font-size:26px">${esc(name)}</div>
+    <div class="eyebrow">${esc(String(season.year))} season</div>${ocHead(id, name, 26)}
     <div class="split" style="align-items:flex-end"><div><div class="mono" style="font-size:28px;font-weight:700;color:var(--green)">${money(total)}</div><div class="small muted">earned from races</div></div><div style="text-align:right"><div class="mono" style="font-size:20px;font-weight:700">${fmtPts(pts)}</div><div class="small muted">fantasy points</div></div></div>
     <div class="dscroll olist">${rows}</div></div>`).classList.add('bare');
 }
@@ -2010,6 +2081,23 @@ const act = {
     await run(() => S.sb.rpc('remove_league_member', { p_league: S.leagueId || 1, p_user: el.dataset.id }), 'Removed.'); render();
   },
   async openLeague(el) { act.pickLeague(el); },
+  async teamEdit(el) {
+    const L = +el.dataset.league, U = el.dataset.user, me = U === S.me.user_id, lg = (S.leagues || []).find(l => l.id === L);
+    const r = await S.sb.from('league_teams').select('team_name,logo').eq('league_id', L).eq('user_id', U).maybeSingle();
+    const t = r.data || {}, who = me ? 'Your team' : 'Team for ' + (S.userDir?.users?.find(u => u.user_id === U)?.display_name || (S.peopleCache || []).find(p => p.user_id === U)?.display_name || 'this owner');
+    dialog(`<form data-form="teamsave" data-league="${L}" data-user="${esc(U)}" style="display:flex;flex-direction:column;gap:12px">
+      <div class="h2">${esc(who)}</div><div class="small muted">${esc(lg?.name || '')}</div>
+      <div style="display:flex;align-items:center;gap:14px"><span id="tm-prev" class="face" style="width:76px;height:76px;--tc:var(--line)"></span>
+        <div style="display:flex;flex-direction:column;gap:8px"><button type="button" class="btn small" data-act="teamPick">Choose a logo</button><button type="button" class="btn small ghost" data-act="teamNoLogo">Remove logo</button></div></div>
+      <input type="file" id="tm-file" accept="image/*" hidden data-change="teamfile">
+      <input type="hidden" name="logo" id="tm-logo" value="${esc(t.logo || '')}"><input type="hidden" name="logo0" value="${esc(t.logo ? '1' : '')}">
+      <div class="small muted" id="tm-note">Any picture works. It is cut into a circle from the centre and made small.</div>
+      <div class="field"><label for="tm-n">Team name (up to 30 characters)</label><input class="inp" id="tm-n" name="team" maxlength="30" value="${esc(t.team_name || '')}" placeholder="Leave empty to use the owner's name"></div>
+      <div class="rowbtns"><button class="btn" type="submit">Save team</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+    teamPreview();
+  },
+  teamPick() { $('#tm-file')?.click(); },
+  teamNoLogo() { const i = $('#tm-logo'); if (i) i.value = ''; teamPreview(); },
   renameLeague(el) {
     dialog(`<form data-form="renameleague" data-id="${+el.dataset.id}" style="display:flex;flex-direction:column;gap:12px">
       <div class="h2">Rename league</div>
@@ -2046,7 +2134,7 @@ const act = {
     try { await navigator.clipboard.writeText(text); flash('Link and instructions copied. Paste them into a message.', 'ok'); } catch { prompt('Copy this message:', text); }
     render();
   },
-  ufClear() { S.uf = { league: '', year: '', group: '', q: '' }; render(); },
+  ufClear() { S.uf = ufDefault(); render(); },
   manageUser(el) {
     const D = S.userDir, G = S.groups || [], u = (D?.users || []).find(x => x.user_id === el.dataset.id); if (!u) return;
     const o = (g, sel) => `<option value="${g.id}" ${sel === g.id ? 'selected' : ''}>${esc(g.name)}</option>`;
@@ -2095,7 +2183,7 @@ const act = {
   },
   exitPreview() {
     if (S.sbReal) S.sb = S.sbReal; S.sbReal = null; S.preview = null; QC.clear();
-    location.hash = '#/admin/users'; render();
+    location.hash = '#/admin/owners'; render();
   },
   xferStart() {
     const D = S.userDir; const cands = (D?.users || []).filter(u => u.approved && !u.is_placeholder && !u.is_principal && u.email);
@@ -2315,7 +2403,7 @@ const act = {
   goRules() { act.closeMenu(); location.hash = '#/rules'; },
   async rebuildRecap() { S.recapRebuild = true; render(); },
   goLegal() { act.closeMenu(); location.hash = '#/legal'; },
-  pickLeague(el) { localStorage.setItem('leagueId', el.dataset.id); localStorage.removeItem('seasonId'); S.season = null; S.seasonsLoaded = false; S.pc = null; S.scoring = null; act.closeMenu(); location.hash = '#/home'; render(); },
+  pickLeague(el) { S.uf = null; localStorage.setItem('leagueId', el.dataset.id); localStorage.removeItem('seasonId'); S.season = null; S.seasonsLoaded = false; S.pc = null; S.scoring = null; act.closeMenu(); location.hash = '#/home'; render(); },
   termsPreview() { openTerms(true); },
   async acceptTerms(el) { if (el?.dataset?.preview) { closeDialog(); return; } await setFlag('terms_v1', new Date().toISOString().slice(0, 10)); closeDialog(); if (guideDue()) setTimeout(() => openGuide(0), 300); },
   goInbox() { act.closeMenu(); location.hash = '#/inbox'; },
@@ -2555,7 +2643,7 @@ const forms = {
     if (!confirm(`Last chance: make ${x.name} the principal admin and become a Co-Admin yourself?`)) { btn.disabled = false; return; }
     const r = await run(() => S.sb.rpc('transfer_principal', { p_to: x.id, p_confirm: 'TRANSFER PRINCIPAL ADMIN' }));
     S.xfer = null; closeDialog();
-    if (r) { flash(`${x.name} is now the principal admin. You are a Co-Admin.`, 'ok'); S.me = null; S.seasonsLoaded = false; S.userDir = null; S.adminTab = 'users'; }
+    if (r) { flash(`${x.name} is now the principal admin. You are a Co-Admin.`, 'ok'); S.me = null; S.seasonsLoaded = false; S.userDir = null; S.adminTab = 'owners'; }
     render();
   },
   async newseason(f) {
@@ -2615,6 +2703,16 @@ const forms = {
     if (!name) { flash('Give the league a name.', 'err'); return; }
     const r = await run(() => S.sb.rpc('rename_league', { p_league: +f.dataset.id, p_name: name }), 'League renamed.');
     if (r) { closeDialog(); await loadSeason(true); render(); }
+  },
+  async teamsave(f) {
+    const d = new FormData(f), L = +f.dataset.league, U = f.dataset.user, me = U === S.me.user_id;
+    const t = ((await S.sb.from('league_teams').select('team_name,logo').eq('league_id', L).eq('user_id', U).maybeSingle()).data) || {};
+    const name = String(d.get('team') || '').trim(), logo = String(d.get('logo') || '');
+    let ok = true;
+    if ((t.team_name || '') !== name) ok = !!(await run(() => S.sb.rpc('set_team', { p_league: L, p_user: U, p_name: name || null, p_logo: null, p_what: 'name' })));
+    if (ok && (t.logo || '') !== logo) ok = !!(await run(() => S.sb.rpc('set_team', { p_league: L, p_user: U, p_name: null, p_logo: logo || null, p_what: 'logo' })));
+    if (!ok) { const b = f.querySelector('button[type=submit]'); if (b) b.disabled = false; return; }
+    flash(me ? 'Your team is saved.' : 'Team saved.', 'ok'); closeDialog(); await loadTeams(); render();
   },
   async newleague(f) {
     const d = new FormData(f);
@@ -2679,12 +2777,14 @@ document.addEventListener('change', e => {
   const el = e.target.closest('[data-change]'); if (!el) return;
   if (el.dataset.change === 'gridtoggle') { gridToggle(el); return; }
   if (el.dataset.change === 'restorefile') { restoreChosen(el); return; }
+  if (el.dataset.change === 'teamfile') { const file = el.files && el.files[0]; if (!file) return; circleLogo(file).then(u => { $('#tm-logo').value = u; teamPreview(); }).catch(err => flash(err.message || String(err), 'err')); return; }
+  if (el.dataset.change === 'teamsToggle') { run(() => S.sb.rpc('set_league_team_names', { p_league: S.leagueId, p_on: el.checked }), el.checked ? 'Team Names are on for this league.' : 'Team Names are off for this league.').then(async r => { if (r) { await loadSeason(true); } render(); }); return; }
   if (el.dataset.change === 'raceselect') { S.raceSel = +el.value; render(); return; }
   if (el.dataset.change === 'raceJump') { if (el.dataset.kind === 'pick') { S.pickRaceId = +el.value; S.pc = null; } else S.raceSel = +el.value; render().then(() => window.scrollTo(0, 0)); return; }
   if (el.dataset.change === 'myNext') { run(() => S.sb.rpc('set_my_next_status', { p_season_id: S.season.id, p_status: el.value }), 'Saved.').then(() => render()); return; }
   if (el.dataset.change === 'nextStatus') { run(() => S.sb.rpc('set_next_status', { p_season_id: S.season.id, p_owner: el.dataset.owner, p_status: el.value })).then(() => render()); return; }
   if (el.dataset.change === 'resrace') { S.resRace = +el.value; render(); return; }
-  if (el.dataset.change === 'ufilter') { (S.uf ||= { league: '', year: '', group: '', q: '' })[el.dataset.key] = el.value; render(); return; }
+  if (el.dataset.change === 'ufilter') { (S.uf ||= ufDefault())[el.dataset.key] = el.value; render(); return; }
   if (el.dataset.change === 'permcb') { const v = el.closest('.permrow')?.querySelector('input[name^="view_"]'); if (v) { v.disabled = !el.checked; if (!el.checked) v.checked = false; } return; }
   if (el.dataset.change === 'paysuggest') {
     const f = el.closest('form'), o = f.querySelector('[name=owner]').value, k = f.querySelector('[name=kind]:checked').value; const b = (S.moneyCache || []).find(x => x.owner_id === o);

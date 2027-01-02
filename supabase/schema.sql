@@ -163,7 +163,8 @@ create table public.leagues (
   admin_email text,
   created_by uuid,
   created_at timestamp with time zone not null,
-  is_test boolean not null
+  is_test boolean not null,
+  use_team_names boolean not null default false
 );
 
 create table public.notif_config (
@@ -5063,3 +5064,60 @@ end $function$;
 
 revoke all on function public.rename_league(integer, text) from public, anon, authenticated, service_role;
 grant execute on function public.rename_league(integer, text) to authenticated;
+
+-- v1.7.0: Team Names and logos
+-- 2. One team per person per league: a name and a small round picture
+create table if not exists public.league_teams (
+  league_id  integer     not null references public.leagues(id)   on delete cascade,
+  user_id    uuid        not null references public.profiles(user_id) on delete cascade,
+  team_name  text,
+  logo       text,
+  updated_at timestamptz not null default now(),
+  primary key (league_id, user_id),
+  constraint league_teams_name_len check (team_name is null or char_length(team_name) between 1 and 30),
+  constraint league_teams_logo_ok  check (logo is null or (logo like 'data:image/%;base64,%' and char_length(logo) <= 60000))
+);
+create unique index if not exists league_teams_name_uq on public.league_teams (league_id, lower(team_name)) where team_name is not null;
+
+alter table public.league_teams enable row level security;
+drop policy if exists read_league_teams on public.league_teams;
+create policy read_league_teams on public.league_teams as permissive for select to authenticated
+  using ((( SELECT is_principal() AS is_principal) OR (league_id IN ( SELECT my_league_ids() AS my_league_ids))));
+revoke all on table public.league_teams from anon, authenticated;
+grant select on table public.league_teams to authenticated;
+grant all on table public.league_teams to service_role;
+
+-- 3. Saving a team name or logo: yourself, or an admin with the Owners privilege for that league
+create or replace function public.set_team(p_league integer, p_user uuid, p_name text, p_logo text, p_what text)
+ returns void language plpgsql security definer set search_path to 'public' as $function$
+declare v_name text := nullif(trim(coalesce(p_name, '')), '');
+begin
+  if auth.uid() is null then raise exception 'Not allowed'; end if;
+  if not (p_user = auth.uid() or has_perm_league('owners', p_league)) then raise exception 'Not allowed'; end if;
+  if not exists (select 1 from league_members where league_id = p_league and user_id = p_user) then raise exception 'That person is not in this league'; end if;
+  if p_what not in ('name', 'logo') then raise exception 'Nothing to save'; end if;
+  if p_what = 'name' and v_name is not null and char_length(v_name) > 30 then raise exception 'The team name can be at most 30 characters'; end if;
+  if p_what = 'logo' and p_logo is not null and not (p_logo like 'data:image/%;base64,%' and char_length(p_logo) <= 60000) then raise exception 'That picture is not valid or is too large'; end if;
+  insert into league_teams (league_id, user_id) values (p_league, p_user) on conflict do nothing;
+  if p_what = 'name' then update league_teams set team_name = v_name, updated_at = now() where league_id = p_league and user_id = p_user;
+  else update league_teams set logo = p_logo, updated_at = now() where league_id = p_league and user_id = p_user; end if;
+  delete from league_teams where league_id = p_league and user_id = p_user and team_name is null and logo is null;
+exception when unique_violation then
+  raise exception 'Another team in this league already uses that name';
+end $function$;
+revoke all on function public.set_team(integer, uuid, text, text, text) from public, anon, authenticated, service_role;
+grant execute on function public.set_team(integer, uuid, text, text, text) to authenticated;
+
+-- 4. Turning Team Names on or off for a league (league admins with the Season settings privilege)
+create or replace function public.set_league_team_names(p_league integer, p_on boolean)
+ returns void language plpgsql security definer set search_path to 'public' as $function$
+begin
+  if not has_perm_league('settings', p_league) then raise exception 'Not allowed'; end if;
+  update leagues set use_team_names = coalesce(p_on, false) where id = p_league;
+  if not found then raise exception 'League not found'; end if;
+end $function$;
+revoke all on function public.set_league_team_names(integer, boolean) from public, anon, authenticated, service_role;
+grant execute on function public.set_league_team_names(integer, boolean) to authenticated;
+
+select 'Done. Leagues can now use Team Names and logos.' as result;
+
