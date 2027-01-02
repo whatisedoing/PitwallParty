@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.6.0';
+const VERSION = '1.6.1';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -65,6 +65,24 @@ const hrsLabel = h => h === 1 ? '1 hour' : h % 24 === 0 ? h / 24 + (h === 24 ? '
 /* "Preview as a group": the app acts as if you had that group's privileges, and nothing can be saved */
 const isPrin = () => !!S.me && S.me.is_principal && !S.preview;
 const isAdm = () => !!S.me && (S.preview ? (S.preview.scope === 'app' && PERMS.every(([k]) => S.preview.perms[k] === 'edit')) : !!S.me.is_admin);
+/* READ-ONLY (staging): anywhere other than the real site, the app can look but never save.
+   The real site is pitwall.party. Any other address (a test copy, localhost) is read-only by default. */
+const PROD_HOSTS = ['pitwall.party', 'www.pitwall.party'];
+const READ_ONLY = !PROD_HOSTS.includes(location.hostname) && !window.__F1_ALLOW_WRITES;
+function readOnlyClient(real) {
+  const res = { data: null, error: { message: 'Read-only test copy: nothing was saved.' } };
+  /* a "save" that can be chained (.eq, .select, .single ...) and always answers with the read-only error */
+  const stop = () => { const r = Promise.resolve(res); const c = new Proxy(function () {}, { get: (_, k) => k === 'then' ? r.then.bind(r) : k === 'catch' ? r.catch.bind(r) : k === 'finally' ? r.finally.bind(r) : c, apply: () => c }); return c; };
+  const okRpc = /^(get_notify_admin$|get_reminder_defaults$|get_vapid_public$|admin_user_directory$|pick_counts$|autopilot_status$)/;
+  const okAuth = ['getSession', 'getUser', 'onAuthStateChange', 'signInWithPassword', 'signOut', 'refreshSession'];
+  const authBlocked = () => Promise.resolve({ data: { user: null, session: null }, error: { message: 'Read-only test copy: this is not available here.' } });
+  return new Proxy(real, { get(t, k) {
+    if (k === 'rpc') return (n, a, o) => okRpc.test(n) ? t.rpc(n, a, o) : stop();
+    if (k === 'from') return tb => new Proxy(t.from(tb), { get(b, m) { return ['insert', 'update', 'upsert', 'delete'].includes(m) ? stop : (typeof b[m] === 'function' ? b[m].bind(b) : b[m]); } });
+    if (k === 'auth') return new Proxy(t.auth, { get(a, m) { return okAuth.includes(m) ? (typeof a[m] === 'function' ? a[m].bind(a) : a[m]) : (typeof a[m] === 'function' ? authBlocked : a[m]); } });
+    if (k === 'storage' || k === 'functions') return new Proxy({}, { get: () => () => stop() });
+    const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; } });
+}
 function guardClient(real) {
   const stop = () => Promise.resolve({ data: null, error: { message: 'Preview only: nothing was saved.' } });
   const okRpc = /^(get_|admin_user_directory$|pick_counts$|autopilot_status$)/;
@@ -202,7 +220,8 @@ async function boot() {
   if (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY) {
     $('#app').innerHTML = `<div class="center"><div class="h2">Almost there</div><div class="msg err">config.js is still empty. Open it, paste your Supabase URL and anon key between the quotes, and save.</div></div>`; return;
   }
-  S.sb = supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  S.sb = supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: !READ_ONLY } });
+  if (READ_ONLY) S.sb = readOnlyClient(S.sb);
   const { data } = await S.sb.auth.getSession();
   S.session = data.session;
   S.sb.auth.onAuthStateChange((ev, sess) => {
@@ -305,6 +324,7 @@ async function render() {
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.6-3.6 3.5-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg></a></div>
       ${S.league?.is_test ? '<div style="background:var(--amber);color:#111;text-align:center;font-weight:700;font-size:13px;padding:6px 10px">PRACTICE LEAGUE · nothing here is real. No emails or notifications are sent.</div>' : ''}
+      ${READ_ONLY ? `<div style="position:sticky;top:0;z-index:40;background:#e0a526;color:#111;font-size:13px;padding:7px 12px;text-align:center"><b>TEST COPY · READ-ONLY</b> · you can look around, but nothing here is saved</div>` : ''}
       ${S.preview ? `<div style="position:sticky;top:0;z-index:30;background:#7aa2d6;color:#111;font-size:13px;padding:7px 12px;display:flex;gap:10px;align-items:center;justify-content:space-between"><span><b>PREVIEW</b> · seeing the app as <b>${esc(S.preview.name)}</b> (${S.preview.scope === 'app' ? 'all leagues' : esc(S.league?.name || 'this league')}). Nothing you do here is saved.</span><button class="btn small" data-act="exitPreview" style="min-height:32px;white-space:nowrap">Exit preview</button></div>` : ''}
       <main>${body}</main>
       <nav class="tabs" aria-label="Main">${tabs.map(([k, l]) => `<a href="#/${k}" class="${S.tab === k ? 'on' : ''}">${svg(k)}${l}</a>`).join('')}</nav>`;
@@ -530,7 +550,7 @@ function tzOptions(selected) {
   return ok.map(({ z }) => `<option value="${esc(z)}" ${z === selected ? 'selected' : ''}>${esc(tzLabel(z, now))}</option>`).join('');
 }
 /* ---------- reminders (push) ---------- */
-const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushSupported = () => !READ_ONLY && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const b64u = k => { const p = '='.repeat((4 - k.length % 4) % 4), b = atob((k + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
 async function initPush() {
   const box = $('#pushbox'); if (!box) return;
