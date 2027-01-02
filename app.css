@@ -306,3 +306,12 @@ textarea.inp{resize:vertical;min-height:84px;font-family:inherit}
 /* v0.17 */
 .iconbtn{position:relative}
 .ndot{position:absolute;top:6px;right:6px;width:9px;height:9px;border-radius:50%;background:var(--amber);border:2px solid var(--bg,#1A1C20)}
+
+/* v1.7.1: three-dot owner menu */
+.kebab{position:relative;flex:none}
+.kebab>summary{list-style:none;cursor:pointer;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:50%;font-size:22px;line-height:1;color:var(--text);user-select:none}
+.kebab>summary::-webkit-details-marker{display:none}
+.kebab>summary:hover,.kebab[open]>summary{background:var(--row2)}
+.kmenu{position:absolute;right:0;top:42px;z-index:20;min-width:190px;display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--card,#1c1f24);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.kmenu .btn{width:100%;justify-content:center}
+.kebab.up .kmenu{top:auto;bottom:42px}

@@ -1,7 +1,7 @@
 /* F1 Fantasy League - app v0.12.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const COPYRIGHT = '© 2026 Ethan Loewen. All rights reserved.';   // edit the name here if you like
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
@@ -784,6 +784,8 @@ const ufDefault = () => ({ league: String(S.leagueId || ''), year: '', group: ''
 /* a collapsible section (same look as the Rules page); remembers whether it was left open */
 const peopleSect = (key, title, body, note = '') => `<details class="card plain rules" data-sec="${key}" style="padding:10px 14px" ${S.secOpen?.[key] ? 'open' : ''}><summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;min-height:40px">
     <span class="h2" style="margin:0">${title}${note ? ` <span class="small muted" style="font-weight:400">${note}</span>` : ''}</span><span class="chev muted" aria-hidden="true">▾</span></summary><div class="rbody" style="display:flex;flex-direction:column;gap:10px">${body}</div></details>`;
+document.addEventListener('click', e => { document.querySelectorAll('details.kebab[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.kmenu .btn')) d.open = false; }); }, true);
+document.addEventListener('toggle', e => { const d = e.target; if (d && d.classList && d.classList.contains('kebab') && d.open) { const m = d.querySelector('.kmenu'); d.classList.remove('up'); if (m && m.getBoundingClientRect().bottom > window.innerHeight - 80) d.classList.add('up'); } }, true);
 document.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.sec) (S.secOpen ||= {})[d.dataset.sec] = d.open; }, true);
 async function ownersAdmin() {
   const cOwn = canView('owners'), cUsr = canView('users');
@@ -852,8 +854,8 @@ async function ownersAdmin() {
     if (cOwn && !me && !ph && (isPrin() || isAdm())) btns.push(`<button class="btn small ghost" data-act="toggleApproved" data-id="${u.user_id}" data-ok="${u.approved ? 1 : 0}">${u.approved ? 'Block' : 'Approve'}</button>`);
     if (cUsr && canAny && !prin && !ph && !me) btns.push(`<button class="btn small ghost" data-act="manageUser" data-id="${u.user_id}">Manage</button>`);
     return `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div style="min-width:0"><b>${esc(u.display_name)}</b> ${me ? '<span class="muted small">(you)</span>' : ''} ${badges}
-      ${u.email ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>` : ''}${u.app_group ? '<div class="small muted" style="margin-top:6px">All leagues</div>' : ''}${cUsr ? (lines || '<div class="small muted" style="margin-top:6px">Not in a league</div>') : ''}</div></div>
-      ${btns.length ? `<div class="rowbtns" style="flex-wrap:wrap">${btns.join('')}</div>` : ''}</div>`;
+      ${u.email ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>` : ''}${u.app_group ? '<div class="small muted" style="margin-top:6px">All leagues</div>' : ''}${cUsr ? (lines || '<div class="small muted" style="margin-top:6px">Not in a league</div>') : ''}</div>
+      ${btns.length ? `<details class="kebab"><summary aria-label="Actions for ${esc(u.display_name)}" title="Actions"><span aria-hidden="true">⋮</span></summary><div class="kmenu">${btns.join('')}</div></details>` : ''}</div></div>`;
   };
   const pr1 = D.users.find(u => u.is_principal);
   const countIn = g => D.users.reduce((n, u) => n + (u.app_group === g.id ? 1 : 0) + (u.leagues || []).filter(l => l.group_id === g.id).length, 0);
@@ -895,8 +897,9 @@ async function ownersAdmin() {
   const groupsBody = `${D.principal ? '<button class="btn small" data-act="editGroup" data-id="new" style="align-self:flex-start">New group</button>' : ''}
     <div class="list">${G.map(groupCard).join('')}</div>
     <div class="small muted">Groups decide what someone can open and change in Admin. "View only" lets them look at a page without changing anything. ${D.principal ? 'Only you can edit groups.' : 'Only the principal admin can edit groups.'}</div>`;
-  return people
-    + (cOwn ? peopleSect('allow', 'Allow an owner to join', allowBody, pending.length ? `· ${pending.length} waiting` : '') + peopleSect('ph', 'Placeholder owners', phBody, pr.data.some(p => p.is_placeholder) ? `· ${pr.data.filter(p => p.is_placeholder).length}` : '') : '')
+  return (cOwn ? peopleSect('allow', 'Allow an owner to join', allowBody, pending.length ? `· ${pending.length} waiting` : '') : '')
+    + people
+    + (cOwn ? peopleSect('ph', 'Placeholder owners', phBody, pr.data.some(p => p.is_placeholder) ? `· ${pr.data.filter(p => p.is_placeholder).length}` : '') : '')
     + (cUsr ? peopleSect('prin', 'Principal admin', prinBody) + peopleSect('groups', 'Privilege groups', groupsBody, `· ${G.length}`) : '');
 }
 
